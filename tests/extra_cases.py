@@ -901,3 +901,34 @@ check("R135", "withdrawal rate correction", "the calculated refund is right but 
       (attempts[0]["status"], status, final["answer"]),
       status == "corrected_in_1" and attempts[0]["status"] == "requested_fact_missing"
       and len(correction_prompts) == 1 and incorrect_rate not in keep_text and "rate is 50%" in final["answer"])
+
+for rate_statement, expected in (
+    ("The applicable tuition refund rate is not 50%.", "fallback"),
+    ("The applicable tuition refund rate isn't 50%.", "fallback"),
+    ("The applicable tuition refund rate is not 90%.", "verified"),
+    ("The tuition refund percentage for this withdrawal is 50.", "verified"),
+    ("The tuition refund percentage for this withdrawal is 90.", "fallback"),
+    ("The tuition refund percentage is not 50.", "fallback"),
+):
+    draft, final, attempts, status, _ = verify_policy_answer(
+        Q_M1, f"{rate_statement} {refund_amount_answer}", "150000*0.5", refund_evidence, ("D03-2.1", "CALC-1"),
+    )
+    check("R136", "refund rate polarity and unit", rate_statement, expected,
+          (draft["calc"]["value"], attempts[0]["status"], final["action"], status),
+          draft["calc"]["value"] == 75000 and status == expected
+          and (expected == "verified" or (attempts[0]["status"] == "requested_fact_missing" and final["action"] == "abstain")))
+
+for answer, sources, expected in (
+    (f"{verified_bill} Your final invoice is Rs 120,000.", ("CALC-1", cse_tuition, "CALC-1"), "fallback"),
+    (f"{verified_bill} You will be charged Rs 120,000.", ("CALC-1", cse_tuition, "CALC-1"), "fallback"),
+    (f"{verified_bill} The university will charge you Rs 120,000.", ("CALC-1", cse_tuition, "CALC-1"), "fallback"),
+    ("Your final invoice is Rs 166,000.", ("CALC-1",), "verified"),
+    ("Rs 166,000 is the final invoice.", ("CALC-1",), "verified"),
+    ("You will be charged Rs 120,000 for tuition. Your final invoice is Rs 166,000.", (cse_tuition, "CALC-1"), "verified"),
+    ("The tuition invoice is Rs 120,000. Your final invoice is Rs 166,000.", (cse_tuition, "CALC-1"), "verified"),
+):
+    draft, final, attempts, status, _ = verify_policy_answer(Q4, answer, bill_expression, amount_evidence, sources)
+    check("R137", "invoiced amounts through verification", answer, expected,
+          (draft["calc"]["value"], attempts[0]["status"], final["action"], status),
+          draft["calc"]["value"] == 166000 and status == expected
+          and (expected == "verified" or (attempts[0]["status"] == "requested_fact_missing" and final["action"] == "abstain")))

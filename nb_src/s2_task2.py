@@ -269,9 +269,14 @@ CALC_NOTE = re.compile(r"\[Calculated:\s*(.*?)\s*=\s*(" + AMOUNT + r")\s*\]", re
 NO_ANSWER = "I could not verify an answer to this question from the NIT documents, so I am abstaining."
 NO_HOP_ANSWER = "The available NIT documents do not contain enough evidence to answer this question."
 
-PAYMENT_OBLIGATION = (r"\b(?:you|the student)\s+(?:also\s+)?(?:(?:will|must|should|needs? to|(?:have|has) to|"
-                      r"(?:are|is)\s+(?:also\s+)?(?:(?:required|expected|obliged)\s+)?to)\s+(?:also\s+)?pay|owes?)\b")
-PAYMENT_LABEL = (r"\b(?:total(?:\s+(?:due|payable|owed|to pay))?|combined|(?:final )?bill|"
+PAYMENT_OBLIGATION = (
+    r"\b(?:(?:you|the student)\s+(?:also\s+)?(?:(?:will|must|should|needs? to|(?:have|has) to|"
+    r"(?:are|is)\s+(?:also\s+)?(?:(?:required|expected|obliged)\s+)?to)\s+(?:also\s+)?pay|owes?|"
+    r"(?:will(?:\s+also)? be|(?:are|is)(?:\s+also)?)\s+(?:charged|billed|invoiced))|"
+    r"(?:the\s+)?(?:institute|institution|university)\s+(?:will\s+)?(?:charges?|bills?|invoices?)\s+(?:you|the student))\b"
+)
+BILL_LABEL = r"(?:final\s+)?(?:bill|invoice)"
+PAYMENT_LABEL = (rf"\b(?:total(?:\s+(?:due|payable|owed|to pay))?|combined|{BILL_LABEL}|"
                  r"(?:amount|balance|sum)\s+(?:due|payable|owed|to pay|(?:required\s+)?to be paid)|payable (?:amount|sum))\b|"
                  + PAYMENT_OBLIGATION)
 REFUND_LABEL = r"\b(?:refund(?: amount)?|amount to be refunded|(?:you|the student) (?:will|should) (?:receive|get back))\b"
@@ -293,7 +298,7 @@ PAYMENT_COMPONENT_SUFFIX = re.compile(rf"\s+(?:for|as|in|towards?)\s+{PAYMENT_CO
 PAYMENT_COMPONENT_PREFIX = re.compile(rf"\b{PAYMENT_COMPONENT}\s*(?:of|:)?\s*$", re.I)
 PAYMENT_AMOUNT_FIRST = re.compile(
     rf"{FINAL_AMOUNT_VALUE}\s+(?:in total|(?:is|will be)\s+(?:payable|due|owed|(?:the\s+)?"
-    r"(?:bill|total|amount (?:due|payable|owed))))(?=\s*[.,!)]|\s*$)", re.I,
+    rf"(?:{BILL_LABEL}|total|amount (?:due|payable|owed))))(?=\s*[.,!)]|\s*$)", re.I,
 )
 NO_TUITION_REFUND = re.compile(
     r"(?:there (?:is|will be) )?no (?:tuition (?:fee )?)?refund"
@@ -317,8 +322,12 @@ def stated_final_amounts(text, kind="either"):
             if link:
                 value_text = value_text[link.end():].strip()
             prefix = statement[:label.start()].rstrip()
+            if re.fullmatch(REFUND_LABEL, label[0], re.I) and re.match(r"(?:rate|percentage)\b", description, re.I):
+                continue
             if kind != "refund" and (PARTIAL_PAYMENT_LABEL.search(description) or SUBTOTAL_SCOPE.search(description)
                                      or re.search(r"\b(?:base|pre-charge)\s*$", prefix, re.I)):
+                continue
+            if re.fullmatch(BILL_LABEL, label[0], re.I) and PAYMENT_COMPONENT_PREFIX.search(prefix):
                 continue
             expression, equality, result = value_text.partition("=")
             expression = re.sub(r"Rs\.?|INR|₹", "", expression, flags=re.I)

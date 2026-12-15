@@ -33,6 +33,12 @@ lib(r'''def stated_amounts(text):
 REFUND_RATE_TOPIC = re.compile(
     r"\b(?:refund\w*|reimburs\w*|(?:the|your|applicable|actual|current)\s+(?:rate|percentage)|get\b[^.!?]*\bback)\b", re.I,
 )
+REFUND_RATE_DENIAL = r"(?P<denied>\b(?:not|never|isn['’]t|wasn['’]t|rather than|instead of)\s+(?:(?:exactly|equal to)\s+)?)?"
+REFUND_PERCENTAGE = re.compile(rf"{REFUND_RATE_DENIAL}(?P<value>{PERCENT_VALUE})\s*{PERCENT_UNIT}", re.I)
+REFUND_LABELLED_RATE = re.compile(
+    rf"\b(?:rate|percentage)\b[^.!?\n]{{0,75}}?(?:\b(?:is|was|equals?|will be|would be)\b\s*|[:=]\s*|(?=\bisn['’]t\b))"
+    rf"{REFUND_RATE_DENIAL}(?P<value>{PERCENT_VALUE})(?![\w,]|\.\d|\s*{PERCENT_UNIT})", re.I,
+)
 REFUND_RATE_CLAUSE_BREAK = re.compile(
     rf",?\s+(?:and|but|whereas|while|or)\s+(?={PERCENT_VALUE}\s*{PERCENT_UNIT}|(?:before|prior to|within|after)\b)", re.I,
 )
@@ -66,7 +72,7 @@ def refund_statement_ok(answer, rule):
             if set(named) - {programme} or unknown or (generic and not programme.startswith("B.Tech")):
                 return False, f"state the tuition refund for {programme}"
         for claim in REFUND_RATE_CLAUSE_BREAK.split(statement):
-            rates = {value for value, unit in quantities(claim) if unit == "percent"}
+            rates = list(REFUND_PERCENTAGE.finditer(claim)) or list(REFUND_LABELLED_RATE.finditer(claim))
             if not rates:
                 continue
             expected = rule["rate_percent"]
@@ -80,8 +86,11 @@ def refund_statement_ok(answer, rule):
                         return False, "give each tuition refund rate with its own withdrawal window"
                     expected = schedule["rates"][bands.pop()]
                     window = "verified"
-            if rates != {expected}:
-                return False, f"state the {window} {expected:g}% tuition refund rate"
+            for match in rates:
+                raw_rate = match["value"].lower()
+                value = PERCENT_WORDS[raw_rate] if raw_rate in PERCENT_WORDS else float(raw_rate.replace(",", ""))
+                if (value == expected) == bool(match["denied"]):
+                    return False, f"state the {window} {expected:g}% tuition refund rate"
     return True, ""
 
 def requested_fact_ok(q, answer, calc, verdicts=(), allow_table=True):
