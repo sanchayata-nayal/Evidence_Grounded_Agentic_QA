@@ -1579,7 +1579,8 @@ check("R164", "Task 5 claim counts", "the second assessment cites an original so
 
 STUB["handler"] = judge_links("D03-3.1")
 final, attempts, status = ns["verify_and_correct"](
-    recheck_q, dict(answer="D03 charges Rs 1,200 per course for re-evaluation.", cited=["D03-3.1"], action="answer"),
+    "What is the re-evaluation fee per course according to D03?",
+    dict(answer="D03 charges Rs 1,200 per course for re-evaluation.", cited=["D03-3.1"], action="answer"),
     [corpus_record("D03-3.1")],
 )
 check("R164", "Task 4 verification log", "valid fee already supported by the generation context",
@@ -1589,3 +1590,221 @@ check("R164", "Task 4 verification log", "valid fee already supported by the gen
       and attempts[0]["verdicts"][0]["assessment_stage"] == "original" and not attempts[0]["supplemental_evidence_ids"]
       and final["cited"] == ["D03-3.1"])
 STUB["handler"] = None
+
+
+# Issue 5. Exercise whole-answer verification and the actual correction prompts.
+def correction_probe(question, draft, ids, cite, revise=None, search=None, coverage=None, action="answer"):
+    prompts = []
+    previous_model = STUB["handler"]
+    previous_search = ns["hybrid_search"]
+
+    def model(prompt, system):
+        if "CLAIMS:" in prompt:
+            available = prompt_evidence(prompt)
+            claims = re.findall(r"^(\d+)\. (.+)$", prompt.split("\nCLAIMS:\n", 1)[1], re.M)
+            return dict(verdicts=[
+                dict(claim_id=int(i), verdict="supported", evidence_ids=cite(claim, available), answers_amount=True)
+                for i, claim in claims
+            ])
+        if "atomic factual claims" in prompt:
+            return {}
+        if "REQUESTED PARTS:" in prompt:
+            return dict(coverage=coverage(prompt) if coverage else [])
+        prompts.append(prompt)
+        return revise(prompt) if revise else dict(answer=draft, action=action, cited_ids=[])
+
+    def retrieve(query, k=5, use=None):
+        hits = search(query) if search else ()
+        return [(ns["CHUNK_IDS"][key], 0.4, 1.0, 0.5) for key in hits[:k]]
+
+    try:
+        STUB["handler"] = model
+        ns["hybrid_search"] = retrieve
+        reset_meters()
+        result, log, status = ns["verify_and_correct"](
+            question, dict(answer=draft, action=action, cited=[], calc=None), [corpus_record(cid) for cid in ids],
+        )
+        return result, log, status, prompts
+    finally:
+        STUB["handler"] = previous_model
+        ns["hybrid_search"] = previous_search
+
+
+review_fee_ids = ("D02-2.1", "D03-3.1")
+review_fee_first = "D02-2.1 sets the re-evaluation fee at Rs 1,000 per course."
+review_fee_second = "D03-3.1 sets the re-evaluation fee at Rs 1,200 per course."
+review_fee_pair = f"{review_fee_first} {review_fee_second}"
+review_fee_full = f"{review_fee_pair} The policies disagree, and neither states which takes precedence."
+
+
+def review_fee_citations(claim, available):
+    if "1,000" in claim:
+        return ["D02-2.1"]
+    if "1,200" in claim:
+        return ["D03-3.1"]
+    return list(review_fee_ids)
+
+
+for answer, expected_first in (
+    (review_fee_first, "answer_incomplete"),
+    (review_fee_pair, "answer_incomplete"),
+    (review_fee_pair + " D03 takes precedence over D02.", "unverified"),
+    (review_fee_full + " Therefore, you should pay the Rs 1,200 re-evaluation fee.", "unverified"),
+    (review_fee_full, "verified"),
+):
+    result, log, status, prompts = correction_probe(recheck_q, answer, review_fee_ids, review_fee_citations)
+    check("R165", "re-evaluation scope and completeness", answer, expected_first,
+          (log[0]["status"], status, log[0]["missing_parts"]),
+          log[0]["status"] == expected_first and (
+              status == "verified" and set(result["cited"]) == set(review_fee_ids) and not prompts
+              if expected_first == "verified"
+              else result["action"] == "abstain" and status == "fallback" and len(prompts) == 2
+              and log[-1]["selected"] and not log[0]["selected"]))
+
+
+fee_question = "How much do students pay per course for re-evaluating an answer script?"
+result, log, status, prompts = correction_probe(
+    fee_question, review_fee_first, ["D02-2.1"], review_fee_citations,
+    revise=lambda prompt: dict(answer=review_fee_full, action="answer", cited_ids=list(review_fee_ids)),
+    search=lambda query: ("D03-3.1",) if "re-evaluation" in query else (),
+)
+check("R166", "missing fee correction", "the first draft contains one correctly attributed fee",
+      "retrieve the conflicting fee and verify a complete revision",
+      (status, log[0]["status"], result["cited"]),
+      status == "corrected_in_1" and log[0]["status"] == "answer_incomplete" and len(prompts) == 1
+      and set(prompt_evidence(prompts[0])) == set(review_fee_ids)
+      and any("D03-3.1" in part for part in log[0]["missing_parts"])
+      and "unresolved conflict" in log[1]["feedback"] and log[1]["selected"])
+
+c4_question = item("C4").question
+c4_ids = ("D03-1.1", "D03-4.1")
+general_payment = ("D03-1.1 states that semester fees must be paid within the first 10 days. "
+                   "If the fee remains unpaid after 4 weeks of delay, registration is cancelled under D03-1.1.")
+approved_payment = "Under a Registrar-approved plan, D03-4.1 makes the second instalment due within 45 days of the semester start."
+interaction = "D03 does not specify whether the general cancellation rule applies to the approved second instalment."
+complete_payment = f"{general_payment} {approved_payment} {interaction}"
+
+
+def payment_citations(claim, available):
+    if "policy does not say" in claim or "does not specify" in claim or "does apply" in claim or "does not apply" in claim:
+        return list(c4_ids)
+    return ["D03-4.1" if "instalment" in claim or "Registrar-approved" in claim else "D03-1.1"]
+
+
+for answer, first_status, missing in (
+    (approved_payment, "answer_incomplete", {"general semester fee due date", "cancellation timing", "applies"}),
+    (f"{general_payment} {approved_payment}", "answer_incomplete", {"applies"}),
+    (f"{general_payment} {interaction}", "answer_incomplete", {"Registrar-approved second instalment deadline"}),
+    (f"{general_payment} {approved_payment} D03 says the general cancellation rule does apply to the approved second instalment.",
+     "unverified", set()),
+    (f"{general_payment} {approved_payment} D03 says the general cancellation rule does not apply to the approved second instalment.",
+     "unverified", set()),
+    (f"{general_payment} {approved_payment} The policy does not say how these two rules interact.", "verified", set()),
+    (complete_payment, "verified", set()),
+    (item("C4").gold_answer, "verified", set()),
+    (item("C4").gold_answer.replace("day 38", "day 39"), "unverified", set()),
+    (complete_payment.replace("after 4 weeks of delay", "4 weeks after semester start"), "unverified", set()),
+):
+    result, log, status, prompts = correction_probe(c4_question, answer, c4_ids, payment_citations)
+    check("R167", "instalment and cancellation coverage", answer, first_status,
+          (log[0]["status"], status, log[0]["missing_parts"]),
+          log[0]["status"] == first_status and all(any(part in gap for gap in log[0]["missing_parts"]) for part in missing)
+          and (status == "verified" and set(result["cited"]) == set(c4_ids) and not prompts
+               if first_status == "verified" else result["action"] == "abstain" and len(prompts) == 2))
+
+result, log, status, prompts = correction_probe(
+    c4_question, approved_payment, ["D03-4.1"], payment_citations,
+    revise=lambda prompt: dict(answer=complete_payment, action="answer", cited_ids=list(c4_ids)),
+    search=lambda query: ("D03-1.1",) if "general" in query else (),
+)
+check("R168", "instalment correction and audit trace", "only the Registrar-approved deadline is visible in the draft",
+      "preserve the draft, retrieve the general rule and verify the complete revision",
+      (status, log[0]["status"], len(prompts)),
+      status == "corrected_in_1" and result["answer"] == complete_payment and len(prompts) == 1
+      and [entry["answer"] for entry in log] == [approved_payment, complete_payment]
+      and [entry["selected"] for entry in log] == [False, True]
+      and log[0]["generation_evidence_ids"] == ["D03-4.1"]
+      and log[1]["generation_evidence_ids"] == list(prompt_evidence(prompts[0]))
+      and "D03-1.1" in log[1]["generation_evidence_ids"]
+      and "Address these missing parts" in prompts[0] and "Keep these supported statements" in prompts[0])
+
+certificate_fix_question = "What is the medical certificate submission deadline after returning?"
+crowded_seed = ("D02-1.1", "D02-2.1", "D03-1.1", "D03-2.1", "D04-1.1",
+                "D04-2.1", "D05-1.1", "D05-2.1", "D06-1.1", "D06-2.1")
+unsupported_medical_draft = "Campus parking is free. A medical certificate may be submitted within five working days."
+correct_medical_draft = "A medical certificate must be submitted within three working days of returning to classes."
+
+
+def crowded_search(query):
+    if "campus" in query.lower():
+        return "D01-1.1", "D01-2.1", "D01-2.2"
+    return "D07-1.1", "D07-2.1"
+
+
+for recover in (True, False):
+    def revised_certificate(prompt):
+        if recover and "D07-1.1" in prompt_evidence(prompt):
+            return dict(answer=correct_medical_draft, action="answer", cited_ids=["D07-1.1"])
+        return dict(answer=unsupported_medical_draft, action="answer", cited_ids=[])
+
+    result, log, status, prompts = correction_probe(
+        certificate_fix_question if recover else q_m3, unsupported_medical_draft, crowded_seed,
+        lambda claim, available: ["D07-1.1"] if "certificate" in claim else [],
+        revise=revised_certificate, search=crowded_search,
+    )
+    first_prompt = prompt_evidence(prompts[0]) if prompts else {}
+    lookups = log[1]["correction_searches"] if len(log) > 1 else []
+    check("R169", "crowded correction and trace", f"D07 appears in the later failed-claim search, recovery={recover}",
+          "D07-1.1 in the first 12-record correction prompt and one selected final result",
+          (status, list(first_prompt), [item["attempt"] for item in log]),
+          len(first_prompt) == 12 and "within 3 working days" in first_prompt.get("D07-1.1", "")
+          and "D07-1.1" not in log[0]["generation_evidence_ids"]
+          and any("certificate" in entry["query"] and "D07-1.1" in entry["included_ids"] for entry in lookups)
+          and log[1]["generation_evidence_ids"] == list(first_prompt)
+          and [entry["answer"] for entry in log if entry["selected"]] == [result["answer"]]
+          and (status == "corrected_in_1" and result["answer"] == correct_medical_draft and len(prompts) == 1
+               if recover else status == "fallback" and result["action"] == "abstain" and len(prompts) == 2
+               and [entry["attempt"] for entry in log] == [0, 1, 2, "final_fallback"]
+               and log[2]["generation_evidence_ids"] == list(prompt_evidence(prompts[1]))))
+
+for answer, material in (
+    ("Which extension do you mean for the mandatory 90-day instalment deadline?", True),
+    ("Which extension concerns the 90-day deadline?", True),
+    ("Which kind of extension do you need?", False),
+    ("Are you a first-year undergraduate?", False),
+):
+    result, log, status, prompts = correction_probe(
+        item("A2").question, answer, ["D03-4.1"], lambda claim, available: ["D03-4.1"],
+        revise=lambda prompt: dict(action="abstain", answer="I do not have enough information.", cited_ids=[]),
+        action="clarify",
+    )
+    check("R170", "assertions inside questions", answer, "assess the policy claim" if material else "keep a pure question",
+          (log[0]["status"], len(log[0]["verdicts"]), result["action"]),
+          (log[0]["status"] == "unverified" and result["action"] == "abstain" and bool(log[0]["verdicts"])
+           and len(prompts) == 1 and log[0]["answer"] == answer
+           if material else status == "not_applicable" and result["action"] == "clarify"
+           and not log[0]["verdicts"] and not prompts))
+
+compound_request = "What is the minimum passing mark, and how are grades scaled?"
+passing_fact = "The minimum passing mark in a course is 40 out of 100."
+grading_fact = "Grades are awarded on a 10-point scale."
+result, log, status, prompts = correction_probe(
+    compound_request, passing_fact, ["D01-3.1"], lambda claim, available: ["D01-3.1"],
+    revise=lambda prompt: dict(action="answer", answer=f"{passing_fact} {grading_fact}", cited_ids=["D01-3.1"]),
+    coverage=lambda prompt: [dict(part=0, claim_ids=[0]), dict(part=1, claim_ids=[1])],
+)
+check("R171", "compound request coverage", "one coverage vote points to a claim absent from the partial answer",
+      "require the missing grading scale before verifying",
+      (status, log[0]["missing_parts"], result["answer"]),
+      status == "corrected_in_1" and log[0]["status"] == "answer_incomplete"
+      and log[0]["missing_parts"] == ["how are grades scaled"] and grading_fact in result["answer"]
+      and log[1]["missing_parts"] == [] and len(prompts) == 1)
+
+result, log, status, prompts = correction_probe(
+    q_m3, correct_medical_draft, ["D07-1.1"], lambda claim, available: ["D07-1.1"],
+)
+check("R171", "compound conclusion", "the M3 draft gives the supported certificate deadline only",
+      "flag the missing condonation and exam-eligibility decisions",
+      (status, log[0]["status"], log[0]["missing_parts"]),
+      log[0]["status"] == "answer_incomplete" and len(log[0]["missing_parts"]) == 2
+      and result["action"] == "abstain" and len(prompts) == 2)

@@ -418,7 +418,14 @@ def is_fact_free_reply(text):
         return True
     if re.fullmatch(r"(?:I (?:do not|don't) know|I (?:cannot|can't|could not) (?:answer|determine)(?: (?:this|that|the question))?|I (?:do not|don't) have enough information)[.!]?", t, re.I):
         return True
-    if rs_amounts(t) or re.search(r"\d+\s*%|\b(?:because|since|however)\b|,\s*(?:and|but|which|who)\b", t, re.I):
+    stated_rule = re.search(
+        rf"\b{COUNT}(?:[- ]+(?:working|calendar))?[- ]+(?:{COUNT_UNIT})\b[^?!]{{0,45}}"
+        r"\b(?:deadline|limit|requirement|window|rule|period)\b"
+        r"|\b(?:the|that|this)\s+(?:mandatory|required|compulsory|automatic)\b[^?!]{0,40}"
+        r"\b(?:deadline|requirement|cancellation|penalty|fee|rule)\b",
+        t, re.I,
+    )
+    if stated_rule or rs_amounts(t) or re.search(r"\d+\s*%|\b(?:because|since|however)\b|,\s*(?:and|but|which|who)\b", t, re.I):
         return False
     question = r"^(?:what|which|who|when|where|why|how|could you|can you|would you|are you|do you)\b"
     request = r"^(?:please\s+)?(?:specify|clarify|tell me|let me know)\b"
@@ -440,7 +447,8 @@ def extract_claims(q, answer, units):
     claims = units
     if len(units) <= MAX_CLAIMS:
         r = llm(f'QUESTION: {q}\nANSWER: {answer}\nSplit the answer into atomic factual claims in their original order. Quote each assertion verbatim and keep its negation, conditions and amounts. '
-                'Ignore pure questions and statements that you lack information. Return JSON {"claims": [string]}.', "You extract claims.", 450)
+                'Keep policy assertions embedded in question wording. Ignore pure questions and statements that you lack information. '
+                'Return JSON {"claims": [string]}.', "You extract claims.", 450)
         proposed = as_list(r.get("claims"))
         if covers_units(units, proposed):
             if len(proposed) > len(units) and not re.search(r"\b(?:if|unless|provided that|only when)\b", answer, re.I):
@@ -526,6 +534,95 @@ def source_attribution(claim):
         wording = wording[:start] + " " + wording[end:]
     return refs, DOC_REF.sub(" ", wording)
 
+REVIEW_FEE_SECTIONS = ("D02-2.1", "D03-3.1")
+SEMESTER_FEE_SECTIONS = ("D03-1.1", "D03-4.1")
+CANCELLATION = r"\bcancel\w*\b"
+SECOND_INSTALMENT = r"\bsecond[- ](?:install?ment|payment)\b"
+APPROVAL = r"\b(?:registrar|approv\w*|authori[sz]\w*)\b"
+SEMESTER_ORIGIN_PHRASE = r"(?:semester (?:start\w*|begins?)|(?:start|beginning) of (?:the )?semester)"
+CANCELLATION_DAY = re.compile(rf"\bday\s+({COUNT})\s+(?:from|after)\s+(?:the )?{SEMESTER_ORIGIN_PHRASE}\b", re.I)
+START_ANCHORED_WEEKS = re.compile(rf"\b{COUNT}[- ]+weeks?\s+(?:(?:from|after)\s+(?:the )?{SEMESTER_ORIGIN_PHRASE}"
+                                   r"|(?:into|of)\s+(?:the )?semester)\b", re.I)
+UNSPECIFIED_POLICY = (
+    r"\b(?:does not|doesn't|do not|don't)\s+(?:explicitly\s+)?(?:say|state|specify|address|establish|define|resolve|explain)\b"
+    r"|\b(?:unclear|unspecified|unresolved|silent|ambiguous|undetermined)\b"
+    r"|\bnot (?:explicitly )?(?:stated|specified|resolved|addressed|clear)\b"
+    r"|\bno (?:clear |explicit )?(?:precedence|priority|answer|guidance|rule|link|winner)\b"
+    r"|\bneither\b[^.!?]{0,70}\b(?:supersedes|overrides|takes precedence|specifies|says|states)\b"
+)
+PRECEDENCE = r"\b(?:supersed\w*|overrid\w*|takes? precedence|prevails?|governs|overrules?|controls)\b"
+UNRESOLVED_FEE_DIRECTIVE = (
+    r"\b(?:therefore|so|thus|hence)\b[^.!?]{0,55}\b(?:need to|should|must|have to|has to)\s+pay\b"
+    r"|\b(?:use|choose|charge|pay)\s+(?:the )?(?:newer|latest|higher|lower) (?:fee|rate|amount)\b"
+)
+
+def compare_review_fees(question):
+    if "re-evaluation" not in amount_topics(question) or not asks_for_money(question):
+        return False
+    # A request scoped to one policy or an aggregate over multiple courses has a different answer.
+    docs = {doc.upper() for doc, _ in DOC_REF.findall(question)} | {
+        doc for doc in ("D02", "D03") if re.search(rf"\b{re.escape(POLICY_TITLES[doc])}\b", question, re.I)}
+    return (len(docs) != 1 and not re.search(rf"\b(?:total|sum|{COUNT}\s+courses)\b", question, re.I))
+
+def semester_fee_interaction(question):
+    return bool(re.search(CANCELLATION, question, re.I) and re.search(SECOND_INSTALMENT, question, re.I)
+                and re.search(r"\b(?:whether|appl\w*|interact\w*|overrid\w*|still cancel\w*)\b", question, re.I))
+
+def policy_relation(question, claim):
+    """Identify an explicit statement about precedence or the interaction of two rules."""
+    if compare_review_fees(question):
+        relation = r"\b(?:conflict\w*|contradict\w*|disagree\w*|differ\w*|resolve\w*|precedence|priority|govern\w*|reconcil\w*)\b|" + PRECEDENCE
+        if re.search(relation, claim, re.I):
+            return REVIEW_FEE_SECTIONS
+    if semester_fee_interaction(question):
+        names_scopes = re.search(CANCELLATION, claim, re.I) and re.search(
+            SECOND_INSTALMENT + r"|\bapproved (?:plan|install?ment)\b", claim, re.I)
+        refers_to_scopes = re.search(r"\b(?:the |these |both )(?:two )?rules\b|\b(?:their interaction|the interaction between)\b", claim, re.I)
+        if (names_scopes or refers_to_scopes) and re.search(r"\b(?:appl\w*|interact\w*|link|govern\w*)\b|" + PRECEDENCE, claim, re.I):
+            return SEMESTER_FEE_SECTIONS
+    return ()
+
+def unresolved_policy_relation(claim):
+    return bool(re.search(UNSPECIFIED_POLICY, claim, re.I))
+
+def policy_relation_basis(question, claim, records):
+    """Require both retrieved scopes before accepting a statement of disagreement or silence."""
+    if compare_review_fees(question) and re.search(UNRESOLVED_FEE_DIRECTIVE, claim, re.I):
+        return "neither re-evaluation fee is established as the payable choice", ()
+    basis = policy_relation(question, claim)
+    if not basis:
+        return "", ()
+    if not unresolved_policy_relation(claim):
+        if basis == SEMESTER_FEE_SECTIONS or re.search(PRECEDENCE, claim, re.I):
+            return "the sources do not establish the claimed relationship between the policies", ()
+        if not re.search(r"\b(?:conflict\w*|contradict\w*|disagree\w*|differ\w*)\b", claim, re.I):
+            return "", ()
+    if not set(basis) <= records.keys():
+        return "both policy passages are needed to establish the unresolved relationship", ()
+    first, second = (records[key]["text"] for key in basis)
+    if re.search(PRECEDENCE, first + " " + second, re.I):
+        return "the retrieved policy gives an explicit precedence rule", ()
+    if basis == REVIEW_FEE_SECTIONS:
+        fees = [{value for piece in reply_units(text) if "re-evaluation" in amount_topics(piece)
+                 for value in rs_amounts(piece) if "course" in amount_periods(piece)} for text in (first, second)]
+        established = all(fees) and fees[0].isdisjoint(fees[1])
+    else:
+        established = (re.search(CANCELLATION, first, re.I) and re.search(SECOND_INSTALMENT, second, re.I)
+                       and not re.search(CANCELLATION, second, re.I) and not re.search(SECOND_INSTALMENT, first, re.I))
+    return ("", basis) if established else ("the retrieved passages do not establish this policy comparison", ())
+
+def cancellation_offset(text):
+    """Derive elapsed days from the general due date and the cancellation delay."""
+    due, delay = set(), set()
+    for clause in reply_units(text):
+        if re.search(r"\bsemester fees?\b[^.]*\bwithin\b", clause, re.I):
+            due.update(value for value, unit in quantities(clause) if unit == "day")
+        if re.search(CANCELLATION, clause, re.I) and re.search(r"\bafter\b", clause, re.I):
+            delay.update(value for value, unit in quantities(clause) if unit == "week")
+    if len(due) == len(delay) == 1:
+        return next(iter(due)) + 7 * next(iter(delay))
+    return None
+
 def quantity_proposition(text, unit):
     """Identify the policy use of a timing or attendance quantity."""
     if unit == "minute":
@@ -605,6 +702,15 @@ def claim_basis(question, claim, ids, records, calc, material, case_facts):
         return "the cited evidence does not match the source named in the claim", ids, premises, []
     if len(attributed_docs) > 1 and facts:
         return "state each source's numeric rule in its own claim", ids, premises, []
+    if (SEMESTER_FEE_SECTIONS[0] in ids and re.search(CANCELLATION, phrasing, re.I)
+            and START_ANCHORED_WEEKS.search(phrasing)):
+        return "the general cancellation delay is measured from the payment due date", ids, premises, []
+
+    relationship_problem, relationship_sources = policy_relation_basis(question, material, records)
+    if relationship_problem:
+        return relationship_problem, ids, premises, []
+    if relationship_sources and not facts:
+        return "", list(relationship_sources), premises, []
 
     words = set(toks(phrasing))
     if not any(cid == "CALC-1" or records[cid].get("field") or len(words & set(toks(records[cid]["text"]))) >= min(2, len(words)) for cid in ids):
@@ -633,6 +739,10 @@ def claim_basis(question, claim, ids, records, calc, material, case_facts):
         if ((0, "percent") in facts and refund and cid == refund["policy_source"]
                 and re.search(r"\bno refund is given for withdrawal after\s+\d+\s+days\b", record["text"], re.I)):
             source_facts.setdefault((0, "percent"), []).append((cid, set(), ""))
+        if cid == SEMESTER_FEE_SECTIONS[0] and re.search(CANCELLATION, phrasing, re.I) and CANCELLATION_DAY.search(phrasing):
+            offset = cancellation_offset(record["text"])
+            if offset is not None:
+                source_facts.setdefault((offset, "number"), []).append((cid, set(), record["text"]))
         for piece in reply_units(record["text"]):
             topics = amount_topics(piece, include_table=True)
             for fact, display in quantities(piece).items():
