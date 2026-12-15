@@ -21,13 +21,16 @@ for cycle in 1..3:
     RETRIEVE run the hop's tools; after a failed attempt also try the retriever not used yet
     MERGE    evidence of every hop is merged round robin, so a crowded early hop cannot push out later hops
     READ     reader answers the sub-question from this hop's evidence -> found / not found
+    if unresolved and current evidence supports a specific missing user input -> CLARIFY, no answer is generated
     if found: i = i + 1;  stop when every required hop is resolved   (stop reason plan_complete)
 if a required hop is unresolved after the cycle cap -> ABSTAIN (dependency_unresolved), no answer is generated
 SYNTHESISE final answer from the merged evidence; amounts come from the calculator tool after a source, field and unit check -> draft
 ```
 **Why this is more than a longer RAG prompt.** The agent changes its retrieval query using what it already found (hop 2 includes the result of hop 1), it can stop before retrieving anything to ask for a missing detail, it retries with another retriever when nothing is found, it reads exact values from a table, and it computes amounts with a tool instead of leaving arithmetic to the generator.
 
-**Required hops.** A multi-hop plan needs at least two distinct steps. Each step must resolve before the next step starts. For a structured lookup, the reader returns the exact programme-field IDs and numeric values. The controller checks them against the current table results and uses the validated rows as the finding. If a required input is missing from the question the agent asks for it (slot rules, planner, or the reader's after-evidence check for single-hop questions).
+**Required hops.** A multi-hop plan needs at least two distinct steps. Each step must resolve before the next step starts. For a structured lookup, the reader returns the exact programme-field IDs and numeric values. The controller checks them against the current table results and uses the validated rows as the finding.
+
+**Clarification after retrieval.** An unresolved step can end the run with one focused request when the evidence for that step shows why a missing user detail matters. For example, the refund rule can be known while the student's programme is still needed to look up tuition. The trace records the step, the question and the evidence that supported asking it. An unsupported request leaves the step unresolved and the normal cycle limit still applies.
 
 **Tool contract.** Each tool takes a text query and returns evidence records `{chunk_id, doc_id, text, score}`. The table tool also returns a `status` (`ok`, `not_found`, `ambiguous_programme`, `no_programme_named`, `field_not_specified`) and uses the real row ids of the table chunks (for example `T-FEE-MBA`), so the verifier can resolve every citation. **Routing.** `table` is added by a rule when the question asks for an amount, credits or duration. `sparse` suits exact terms and numbers, `dense` suits paraphrase. **Slot rules** are four hand written checks (hostel curfew needs a year of study, "penalty" needs a violation or policy, "credits" needs a programme, "deadline" needs what it is for). They exist because the planner LLM missed these cases, and they are a limitation: a rule list does not generalise to new topics.''')
 
@@ -139,10 +142,13 @@ def plan_query(q):
     return dict(qtype=qt, tools=[t for t in as_list(p.get("tools")) if t in TOOLS], subquestions=as_list(p.get("subquestions"))[:3] or [q], clarification=as_str(p.get("clarification")), source=src)
 
 STEP_SYS = SYS + " Answer only the sub-question."
-def step_read(subq, evid, prior, lookup_ids=None):
+def step_read(subq, evid, prior, lookup_ids=None, user_question=None):
     records = {ekey(c).rstrip("|"): c for c in evid if c.get("status", "ok") == "ok" and c["text"].strip()}
     blocks = [dict(c, chunk_id=ekey(c).rstrip("|")) for c in evid]
-    pr = build_prompt(subq, blocks, ("EARLIER FINDINGS: " + " | ".join(prior) + "\n") if prior else "").replace(FMT, "")
+    extra = f"ORIGINAL REQUEST: {user_question}\n" if user_question and user_question != subq else ""
+    if prior:
+        extra += "EARLIER FINDINGS: " + " | ".join(prior) + "\n"
+    pr = build_prompt(subq, blocks, extra).replace(FMT, "")
     fmt = '{"sub_answer": string, "found": boolean, "evidence_ids": [string], "missing": string, "needs_clarification": boolean, "clarification": string'
     lookup_instructions = ""
     if lookup_ids is not None:
@@ -153,8 +159,9 @@ def step_read(subq, evid, prior, lookup_ids=None):
             "Cite the same IDs in evidence_ids. Set found to false when a required field is missing. "
         )
     r = llm(pr + lookup_instructions + f"Return JSON: {fmt}" + "}. "
-            "When found is true, give a nonempty finding supported by the named evidence IDs. Copy enough of the specific evidence wording or value to identify the finding. Cite the evidence for any request for clarification. "
-            "Set needs_clarification to true only if the evidence gives different answers depending on a missing user detail. Do not ask about an older rule a newer document supersedes.", STEP_SYS, 300)
+            "When found is true, give a nonempty finding supported by the named evidence IDs. Copy enough of the specific evidence wording or value to identify the finding. "
+            "Set needs_clarification to true only if the current evidence shows that the step depends on a specific user detail absent from the original request. In that case set found to false, ask one focused question, and cite the current evidence that shows why the detail is needed. "
+            "If the evidence itself is missing, leave needs_clarification false. Do not ask about an older rule a newer document supersedes.", STEP_SYS, 300)
     answer = r["sub_answer"].strip() if isinstance(r.get("sub_answer"), str) else ""
     cited_ids = set(as_list(r.get("evidence_ids"))).intersection(records)
     missing = as_str(r.get("missing")).strip()
@@ -177,6 +184,59 @@ def step_read(subq, evid, prior, lookup_ids=None):
     return dict(sub_answer=answer, finding=finding if found else "", found=found, evidence_ids=grounded,
                 clarification_evidence_ids=sorted(cited_ids), missing=missing,
                 needs_clar=as_bool(r.get("needs_clarification")), clar=as_str(r.get("clarification")).strip())
+
+
+PROGRAMME_DETAIL = r"\b(?:program(?:me)?s?|degree|major|branch(?:es)?|course of study|speciali[sz]ation)\b"
+PER_PROGRAMME = r"\b(?:each|per|by|depending on the)\s+program(?:me)?s?\b"
+STUDY_YEAR = r"\b(?:(?:first|second|third|fourth|fifth|[1-5](?:st|nd|rd|th))[- ]year|year\s+[1-5])\b"
+YEAR_REQUEST = STUDY_YEAR + r"|\b(?:year of study|(?:which|what) year)\b"
+STUDY_LEVEL = r"\b(?:undergrad(?:uate)?|postgrad(?:uate)?|ug|pg)\b"
+REQUEST_WORDS = set("you your please could would tell let know provide give specify clarify confirm detail information context more about need asking enrolled mean".split())
+
+def clarification_sources(question, subquestion, request, cited_current, table_only=False):
+    """Return current evidence that supports asking for the named user detail."""
+    if not cited_current or not asks_for_detail(request) or not is_fact_free_reply(request) or len(reply_units(request)) != 1:
+        return []
+    if re.search(r"\b(?:more|additional|further)\s+(?:details?|information|context)\b", request, re.I):
+        return []
+    detail = set(toks(request)) - REQUEST_WORDS
+    if not detail or detail == set(toks(question)) - REQUEST_WORDS:
+        return []
+    topic = set(toks(question + " " + subquestion)) - REQUEST_WORDS
+
+    if re.search(PROGRAMME_DETAIL, request, re.I):
+        known, unknown, _ = resolve_programmes(question)
+        if known or unknown:
+            return []
+        cols = table_columns(question) or table_columns(subquestion)
+        if not cols and re.search(r"\bfees?\b", question + " " + subquestion, re.I):
+            cols = [(table, field) for table, field, _ in COLMAP if table == "fee"]
+        targets = {(TABLES[table][0], field) for table, field in cols}
+        table_docs = {doc for doc, _ in targets}
+        field_patterns = [pattern for table, field, pattern in COLMAP if (table, field) in cols]
+        sources = []
+        for c in cited_current:
+            field = c.get("field")
+            lookup_row = (c["doc_id"], field) in targets or (c["doc_id"] in table_docs and not field)
+            policy = re.search(PER_PROGRAMME, c["text"], re.I) and any(
+                re.search(pattern, c["text"], re.I) for pattern in field_patterns)
+            if lookup_row or policy:
+                sources.append(ekey(c).rstrip("|"))
+        return sources
+
+    # The rule-and-table template already names the field. A missing programme can block that lookup.
+    if table_only:
+        return []
+    asked = [given for phrase, given in ((YEAR_REQUEST, STUDY_YEAR), (STUDY_LEVEL, STUDY_LEVEL))
+             if re.search(phrase, request, re.I)]
+    if asked and all(re.search(given, question, re.I) for given in asked):
+        return []
+    sources = []
+    for c in cited_current:
+        words = set(toks(c["text"]))
+        if words.intersection(detail) and words.intersection(topic):
+            sources.append(ekey(c).rstrip("|"))
+    return sources
 ''')
 
 lib(r'''import ast, operator as _op
@@ -383,7 +443,7 @@ lib(r'''def agent_core(q, planner=True, tools=("sparse", "dense", "table"), max_
         lookup_ids = required_lookup_ids(h["subquestion"]) if base == ["table"] else None
         read_ev = per_hop[i] if lookup_ids is not None else merge_round_robin([per_hop[i]] + [x[:2] for x in per_hop[:i]], 10)
         prior = [x["finding"] for x in hops[:i]]
-        step = step_read(h["subquestion"], read_ev, prior, lookup_ids)
+        step = step_read(h["subquestion"], read_ev, prior, lookup_ids, user_question=q)
         current_ids = {ekey(c).rstrip("|") for c in per_hop[i] if c.get("status", "ok") == "ok"}
         repeated_finding = bool(step["finding"]) and any(toks(step["finding"]) == toks(finding) for finding in prior)
         h["attempts"] += 1
@@ -397,9 +457,16 @@ lib(r'''def agent_core(q, planner=True, tools=("sparse", "dense", "table"), max_
         trace["cycles"].append(dict(cycle=cyc, hop=h["hop"], required=h["required"], depends_on=h["depends_on"], attempt=h["attempts"], subquestion=h["subquestion"], retrieval_query=rq, tools=used,
                                     evidence_sent_to_reader=[ekey(c).rstrip("|") for c in read_ev], sub_answer=step["sub_answer"], found=h["found"], missing=step["missing"],
                                     finding=h["finding"], finding_evidence_ids=h["evidence_ids"], required_lookup_ids=lookup_ids))
-        if step["needs_clar"] and len(subs) == 1 and asks_for_detail(step["clar"]) and current_ids.intersection(step["clarification_evidence_ids"]):
-            trace.update(stop_reason="clarification_after_evidence", iterations=len(trace["cycles"]), hops=hops)
-            return dict(answer=step["clar"], action="clarify", cited=[], evidence=read_ev, trace=trace, calc=None)
+        if step["needs_clar"]:
+            cited_current = [c for c in per_hop[i] if ekey(c).rstrip("|") in step["clarification_evidence_ids"]]
+            sources = [] if h["found"] else clarification_sources(
+                q, h["subquestion"], step["clar"], cited_current, table_only=lookup_ids is not None)
+            trace["cycles"][-1]["clarification"] = dict(question=step["clar"], cited_ids=step["clarification_evidence_ids"],
+                                                       supporting_ids=sources, accepted=bool(sources))
+            if sources:
+                trace.update(stop_reason="clarification_after_evidence", iterations=len(trace["cycles"]), hops=hops,
+                             clarification_hop=h["hop"], clarification_evidence_ids=sources)
+                return dict(answer=step["clar"], action="clarify", cited=[], evidence=read_ev, trace=trace, calc=None)
         if h["found"]: i += 1
         if i == len(hops): break
     complete = i == len(hops); trace.update(iterations=len(trace["cycles"]), hops=hops)
@@ -419,6 +486,8 @@ def show_trace(q, r):
         print(f"    evidence sent to reader: {c['evidence_sent_to_reader']}"); print(f"    reader: found={c['found']} sub_answer={c['sub_answer'][:140]!r}")
         if c["required_lookup_ids"] is not None:
             print(f"    lookup targets: {c['required_lookup_ids']} | accepted source fields: {c['finding_evidence_ids']}")
+        if clarification := c.get("clarification"):
+            print(f"    clarification accepted={clarification['accepted']}: {clarification['question']!r} | supporting evidence: {clarification['supporting_ids']}")
     for note in t["notes"]: print("PLAN NOTE:", note)
     print("ITERATIONS:", t["iterations"], "| STOP:", t["stop_reason"], "| evidence sent to generator:", t.get("generator_evidence"), "| sanitiser removed:", t["sanitiser_flags"][:2])
     print("ANSWER:", r["action"], "|", r["answer"][:260], "| calc:", r.get("calc") and (r["calc"].get("status"), r["calc"].get("value")))
@@ -445,8 +514,8 @@ multi = {q: [c["found"] for c in DEMO[q]["trace"]["cycles"]] for q in ("M1", "M2
 nh = {q: len(DEMO[q]["trace"].get("hops", [])) for q in DEMO}
 display(Markdown(f"""**Observed in this run.** {len(DEMO)} complete traces are printed above (benchmark items, the held-out multi-hop item H3, and two programme edge cases X1 and X2). Stop reasons over these traces: {stops}. Draft answers (before verification) judged by the Task 2 rubric: correct {good}, not correct {bad}. Hop results of the dependent questions (found per cycle): {multi}.
 
-**Reading the traces.** Hops per question in this run: {nh}. Every hop of a plan is required, a hop starts only when the hop it depends on is resolved, and hop k+1 is retrieved with the finding of hop k. The dependency template is designed to give M1 (rule, then table amount) and M2 (offence consequence, then effect on the scholarship) two dependent hops; in this run M1 had {nh.get('M1')} hop(s) and M2 had {nh.get('M2')}. The hops of M3, M4 and H3 come from the planner or the template, see the printed plans. A trace whose stop reason is `dependency_unresolved` is an unsuccessful multi-hop case: the agent abstained because a required hop stayed unresolved. X1 (B.Tech Civil) and X2 (MBA and PhD) show that an unknown programme is reported as `not_found` instead of silently falling back to other rows.
+**Reading the traces.** Hops per question in this run: {nh}. Every hop of a plan is required, a hop starts only when the hop it depends on is resolved, and hop k+1 is retrieved with the finding of hop k. The dependency template is designed to give M1 (rule, then table amount) and M2 (offence consequence, then effect on the scholarship) two dependent hops; in this run M1 had {nh.get('M1')} hop(s) and M2 had {nh.get('M2')}. The hops of M3, M4 and H3 come from the planner or the template, see the printed plans. `clarification_after_evidence` records which unresolved hop needs a user input and the supporting evidence. `dependency_unresolved` records an abstention after the cycle limit. X1 (B.Tech Civil) and X2 (MBA and PhD) show that an unknown programme is reported as `not_found` instead of silently falling back to other rows.
 
 **Where planning helps and where it costs.** Planning helps for questions that need a table value and a rule, and for questions that must be clarified before any retrieval. It adds LLM calls (planner, one reader call per hop, synthesis), which a single RAG call does not need for a single fact lookup. The slot rules and the planner can misroute a question, and a wrong route gives a wrong behaviour.
 
-**Limitations.** The planner is the same small model as the rest of the system, the slot rules and table keywords are hand written, and the sub-question quality is not checked. **Improvement.** A few shot or trained router, and a check that every planned sub-question can be answered from the corpus before it is used."""))''')
+**Limitations.** The planner is the same small model as the rest of the system, and the sub-question quality is not checked. The after-retrieval clarification check uses table fields and wording in the evidence. It can miss a paraphrased request or an implied policy condition. **Improvement.** Test the router and clarification checks on held-out wording and policy conditions with human-reviewed decisions."""))''')

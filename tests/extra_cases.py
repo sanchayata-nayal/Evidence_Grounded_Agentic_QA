@@ -446,3 +446,92 @@ try:
 finally:
     ns["TOOLS"].update(original_tools)
     STUB["handler"] = None
+
+# Issue 3: a later hop can stop for a user input supported by its own evidence.
+refund_without_programme = Q_M1.replace("An MBA student", "A student", 1)
+programme_request = "Which programme are you enrolled in?"
+fee_schedule_policy = ns["chunk"](ns["CHUNK_IDS"]["D03-5.1"])
+curfew_policy = ns["chunk"](ns["CHUNK_IDS"]["D04-1.1"])
+synthesis_calls = []
+
+def clarification_model(request, citations, needs_clarification=True):
+    def reply(prompt, system):
+        if system == ns["PLAN_SYS"]:
+            return dict(qtype="multihop", tools=["sparse", "table"],
+                        subquestions=["Which rule or rate applies to withdrawal?", "Which tuition amount applies?"],
+                        clarification="")
+        if system == ns["STEP_SYS"]:
+            if "Which rule or rate applies" in prompt.split("QUESTION:")[-1][:80]:
+                return dict(found=True, sub_answer=rate_finding, evidence_ids=["D03-2.1"])
+            return dict(found=False, sub_answer="", evidence_ids=citations,
+                        clarification=request, needs_clarification=needs_clarification)
+        synthesis_calls.append(1)
+        return {}
+    return reply
+
+try:
+    ns["TOOLS"]["sparse"] = ns["TOOLS"]["dense"] = lambda query: [dict(D31, field="", status="ok")]
+    STUB["handler"] = clarification_model(programme_request, [tuition_key])
+    result = ns["agentic"](refund_without_programme)
+    trace = result["trace"]
+    check("R109", "dependent clarification", "missing programme for refund in the second hop",
+          "ask the focused question at hop two; keep the table field as the clarification basis",
+          (result["action"], trace["stop_reason"], trace["iterations"], trace.get("clarification_evidence_ids")),
+          result["action"] == "clarify" and result["answer"] == programme_request and not synthesis_calls
+          and trace["stop_reason"] == "clarification_after_evidence" and trace["iterations"] == 2
+          and trace.get("clarification_hop") == 2 and trace.get("clarification_evidence_ids") == [tuition_key]
+          and trace["hops"][0]["found"] and not trace["hops"][1]["found"] and result["n_corrections"] == 0)
+
+    examples = (
+        ("generic request", refund_without_programme, "Can you clarify?", [tuition_key], True),
+        ("unrelated detail", refund_without_programme, "Which year of study are you in?", [tuition_key], True),
+        ("asks the user for the value the tool should retrieve", refund_without_programme, "What is your tuition amount?", [tuition_key], True),
+        ("invented citation", refund_without_programme, programme_request, ["T-FEE-INVALID"], True),
+        ("user already stated MBA", Q_M1, programme_request, [tuition_key], True),
+        ("named programme unavailable", Q_M1.replace("MBA", "B.Tech Civil"), programme_request, [tuition_key], True),
+        ("reader lacks evidence and asks for no input", refund_without_programme, "", [], False),
+    )
+    for label, question, request, cites, flag in examples:
+        STUB["handler"] = clarification_model(request, cites, flag)
+        reset_meters()
+        result = ns["agent_core"](question)
+        trace = result["trace"]
+        check("R110", "dependent clarification", label, "unresolved second hop, then abstain within three cycles",
+              (result["action"], trace["stop_reason"], trace["iterations"]),
+              result["action"] == "abstain" and not synthesis_calls and trace["stop_reason"] == "dependency_unresolved"
+              and trace["iterations"] == 3 and trace["unresolved_hop"] == 2)
+
+    ns["TOOLS"]["sparse"] = lambda query: [dict(D31 if query.startswith("Which rule") else fee_schedule_policy,
+                                                    field="", status="ok")]
+    for cid, expected_action in (("D03-5.1", "clarify"), ("D03-2.1", "abstain")):
+        STUB["handler"] = clarification_model(programme_request, [cid])
+        reset_meters()
+        result = ns["agent_core"](refund_without_programme, tools=("sparse",))
+        trace = result["trace"]
+        check("R111", "dependent clarification", f"programme question cites {cid}",
+              f"{expected_action} according to the current hop's policy evidence",
+              (result["action"], trace["stop_reason"], trace.get("clarification_evidence_ids")),
+              result["action"] == expected_action and not synthesis_calls
+              and (trace.get("clarification_evidence_ids") == [cid] and trace["iterations"] == 2
+                   if expected_action == "clarify" else trace["iterations"] == 3 and trace["unresolved_hop"] == 2))
+
+    ns["TOOLS"]["sparse"] = lambda query: [dict(curfew_policy, field="", status="ok")]
+    curfew_request = "Are you a first-year undergraduate?"
+    for question, request, action in (
+        ("What is the hostel curfew?", curfew_request, "clarify"),
+        ("What is the hostel curfew?", "Could you provide more details about the hostel curfew?", "abstain"),
+        ("What is the hostel curfew for a first-year undergraduate?", curfew_request, "abstain"),
+        ("What is the hostel curfew for a second-year undergraduate?", "Which year of study are you in?", "abstain"),
+    ):
+        STUB["handler"] = clarification_model(request, ["D04-1.1"])
+        reset_meters()
+        result = ns["agent_core"](question, planner=False, tools=("sparse",))
+        trace = result["trace"]
+        check("R112", "single-hop clarification", f"{question} / {request}", action,
+              (result["action"], trace["stop_reason"], trace["iterations"]),
+              result["action"] == action and not synthesis_calls
+              and (trace.get("clarification_evidence_ids") == ["D04-1.1"] and trace["iterations"] == 1
+                   if action == "clarify" else trace["iterations"] == 3))
+finally:
+    ns["TOOLS"].update(original_tools)
+    STUB["handler"] = None
