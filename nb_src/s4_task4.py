@@ -10,9 +10,9 @@ md(r'''# Task 4: Claim-level verification, self-correction and attack resistance
 
 **Verifier design.**
 1. **Claim extraction.** The extractor proposes verbatim claims. The coverage check retains the original sentences or clauses when extraction drops, rewrites or merges their wording. Verification is capped at 12 units. A truncated extraction cannot pass. A factual statement in a clarification or abstention is assessed like any other statement.
-2. **Evidence for the judge.** Each attempt records the evidence shown when that response was generated and any sources added during verification. A table row is presented as separately citable fields. A checked calculator result is recorded as its own evidence, with the operands and their sources in the calculation log.
-3. **Claim verdicts.** The judge returns `supported`, `contradicted` or `not_established` and names the exact section or field for each rule. The verifier checks each cited ID, quantity, unit and explicit attribution. A claim about the revised or superseded attendance condonation rule also needs the applicable semester-start scope from D09 §1.1.
-4. **Question premises.** The original question can supply a case fact. In M3 the student submitted the certificate after five working days, and D07 §1.1 gives the three-working-day deadline. The trace records the question premise and the policy citation. A question premise on its own carries no policy-support credit.
+2. **Evidence for the judge.** The first pass uses the evidence shown when that reply was generated. A second pass can check unresolved claims against supplemental sources or a validated calculation. A table row is presented as separately citable fields. The log records the assessment pass, the origins of cited records, and the calculator's operands and sources.
+3. **Claim verdicts.** The judge returns `supported`, `contradicted` or `not_established` and names the exact section or field for each rule. The verifier checks the cited ID, explicit attribution, quantity, unit and policy role. A condonation eligibility claim also needs the applicable semester-start scope and the documented medical grounds.
+4. **Question premises.** In M3 the student submitted the certificate after five working days, and D07 §1.1 gives the three-working-day deadline. The trace records the case fact separately and assesses any policy assertion attached to it.
 
 **Requested fact.** A monetary question requires a visible amount for the fee, field or total the user asked for. The guard checks table fields and uses the judge's relevance verdict for other policy fees. The late-payment total uses the requested programme's fee row and the charge per billable week in D03 §1.1. A tuition refund uses the programme's tuition and the withdrawal band in D03 §2.1. The guard checks separate statements about the amount due or the refund rate against the same evidence. An inconsistent or missing result triggers correction.
 
@@ -196,7 +196,8 @@ def verify_and_correct(q, draft, evidence, prior=(), allow_table=True):
         support = factual_support_status(v["status"], v["verdicts"], v["extraction"])
         log.append(dict(attempt=attempt, answer=cur["answer"], action=cur["action"], calc=cur.get("calc"), status=status, extraction=v["extraction"], claims_source=v["claims_source"], note=(v.get("note") if rf_ok else rf_note), support_status=support,
                         verdicts=v["verdicts"], evidence_ids=v["evidence_ids"],
-                        generation_evidence_ids=v.get("generation_evidence_ids", []), supplemental_evidence_ids=v.get("supplemental_evidence_ids", [])))
+                        generation_evidence_ids=v.get("generation_evidence_ids", []), supplemental_evidence_ids=v.get("supplemental_evidence_ids", []),
+                        original_context=v.get("original_context", {})))
         if status == "not_applicable": return cur, log, "not_applicable"
         if status == "verified":
             cur = dict(cur, cited=rebuild_citations(v["verdicts"], cur.get("calc"))); log[-1]["emitted_citations"] = cur["cited"]
@@ -247,7 +248,10 @@ def agentic(q, planner=True, verifier=True, tools=("sparse", "dense", "table")):
         final = draft
         if verifier:
             prior = [h["finding"] for h in r["trace"].get("hops", [])] if len(r["trace"].get("hops", [])) > 1 else ()
-            final, log, status = verify_and_correct(q, draft, r["evidence"], prior, allow_table="table" in tools); out.update(log=log, status=status)
+            generated_ids = set(r["trace"].get("generator_evidence", []))
+            generated_evidence = [source for source in r["evidence"] if ekey(source).rstrip("|") in generated_ids]
+            final, log, status = verify_and_correct(q, draft, generated_evidence, prior, allow_table="table" in tools)
+            out.update(log=log, status=status)
         final_cost = response_cost()
         n_corr = len([l for l in out["log"] if isinstance(l["attempt"], int) and l["attempt"] > 0]); assert n_corr <= 2
         first, last = (out["log"][0], out["log"][-1]) if out["log"] else ({}, {})
@@ -264,7 +268,8 @@ def agentic(q, planner=True, verifier=True, tools=("sparse", "dense", "table")):
 run(r'''AG = {}
 for it in BK.itertuples(): AG[it.qid] = agentic(it.question)
 rows = [dict(qid=q, claim=v["claim"][:75], verdict=v["verdict"], evidence=", ".join(v["evidence_ids"]),
-             scope=v["support_scope"], note=v["note"][:40]) for q, a in AG.items() for v in a["first_verdicts"]]
+             assessment_stage=v["assessment_stage"], scope=v["support_scope"], note=v["note"][:40])
+        for q, a in AG.items() for v in a["first_verdicts"]]
 VT = pd.DataFrame(rows); display(VT); print("Verdict counts on first drafts:", VT.verdict.value_counts().to_dict())
 st = pd.Series({q: a["status"] for q, a in AG.items()}); print("Verification status per question:", st.value_counts().to_dict())
 print("Questions with at least one correction attempt:", [q for q, a in AG.items() if a["n_corrections"] > 0])

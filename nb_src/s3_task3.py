@@ -58,7 +58,10 @@ def _marker(status, text): return dict(chunk_id=f"T-LOOKUP-{status.upper()}", do
 def table_columns(question):
     cols = [(table, col) for table, col, pattern in COLMAP if re.search(pattern, question, re.I)]
     if ("cred", "max_duration_semesters") in cols:
-        cols = [col for col in cols if col != ("cred", "duration_semesters")]
+        # "Maximum" can modify an unrelated quantity, such as a deadline in working days.
+        duration = ("cred", "duration_semesters")
+        maximum = ("cred", "max_duration_semesters")
+        cols.remove(duration if duration in cols else maximum)
     return cols
 
 def unlisted_btech_branch(question):
@@ -204,8 +207,7 @@ STEP_SYS = SYS + " Answer only the sub-question."
 POLICY_PASSAGES = {
     "condonation": rf"\b(?:Attendance condonation is now possible only between|A student with attendance between) "
                    rf"{AMOUNT}\s*% and {AMOUNT}\s*%[^.]*\bdocumented medical grounds\.",
-    "certificate": rf"\bA medical certificate must be submitted\b[^.]*\bwithin {COUNT}\s+working days?\b[^.]*\."
-                   r"\s*Certificates submitted later are not accepted\.",
+    "certificate": CERTIFICATE_RULE,
     "exam_attendance": rf"\bA student must have a minimum of {AMOUNT}\s*% attendance\b[^.]*\beligible\b[^.]*\bexamination\b[^.]*\.",
     "scholarship_loss": r"\b(?:a|any) (?:scholar|student) (?:who )?is found guilty of academic misconduct\b[^.]*"
                         r"\b(?:loses|forfeits) (?:the|their) scholarship\b[^.]*\.",
@@ -391,11 +393,11 @@ def missing_user_detail(question, subquestion="", requirement=None, table_only=F
             return "" if withdrawal_periods(question) else "withdrawal_timing"
         if requirement == "condonation":
             return "" if SEMESTER_START.search(question) else "semester_start"
-        certificate_case = re.search(r"\bmedical[- ]certificate\b", question, re.I) and re.search(
-            r"\b(?:on time|in time|too late|still (?:be )?accept\w*|valid|can (?:my|the|a) certificate)\b", question, re.I)
-        if requirement == "certificate" or certificate_case:
+        if requirement == "certificate" or re.search(r"\bmedical[- ]certificate\b", question, re.I):
+            case_outcome = requirement == "certificate" or re.search(
+                r"\b(?:on time|in time|too late|still (?:be )?accept\w*|valid|can (?:my|the|a) certificate)\b", question, re.I)
             delay_given = re.search(rf"\b{COUNT}\s+{DAY_COUNT}\s+(?:after|from)\b", question, re.I)
-            return "certificate_delay" if not delay_given else ""
+            return "certificate_delay" if case_outcome and not delay_given else ""
         if requirement:
             return ""
         if re.search(CURFEW, question, re.I):

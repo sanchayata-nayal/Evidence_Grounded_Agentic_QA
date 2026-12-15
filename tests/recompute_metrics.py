@@ -8,6 +8,46 @@ P = pd.read_csv(f"{run}/per_item_records.csv"); tabs = pd.concat([pd.read_csv(f"
 bad = []
 def need(cond, msg):
     if not cond: bad.append(msg)
+
+def check_provenance(row):
+    label = f"{row.system}/{row.qid}"
+    try:
+        final = json.loads(row.claim_verdicts)
+        original = json.loads(row.original_context_verdicts)
+    except (TypeError, ValueError):
+        need(False, f"{label}: unreadable claim records")
+        return
+    material = [claim for claim in final if claim.get("support_scope") != "question"]
+    supported = [claim for claim in material if claim.get("verdict") == "supported"]
+    first_assessed = [claim for claim in original if claim.get("support_scope") != "question"]
+    first_supported = [claim for claim in first_assessed if claim.get("verdict") == "supported"]
+    counts = {stage: sum(claim.get("assessment_stage") == stage for claim in supported)
+              for stage in ("original", "supplemental", "reference")}
+    need((row.supported, row.assessed) == (len(supported), len(material)), f"{label}: final counts disagree with claims")
+    need(sum(counts.values()) == len(supported), f"{label}: supported claim has no recognised assessment stage")
+    need(row.supplemental_assessment_supported == counts["supplemental"], f"{label}: second-pass count disagrees with claims")
+    need(row.reference_assessment_supported == counts["reference"], f"{label}: reference-check count disagrees with claims")
+    need(row.supplemental_supported == sum(claim.get("support_scope") == "supplemental" for claim in supported),
+         f"{label}: supplemental-source count disagrees with claims")
+    for claim in supported:
+        origins = claim.get("evidence_origins", {})
+        kinds = set(origins.values())
+        scope = next((kind for kind in ("supplemental", "calculation", "original_context") if kind in kinds), None)
+        claim_label = f"{label} claim {claim.get('claim_id')}"
+        need(set(origins) == set(claim.get("evidence_ids", [])) and bool(kinds)
+             and kinds <= {"original_context", "supplemental", "calculation"}
+             and scope == claim.get("support_scope"), f"{claim_label}: citation origins disagree with its support scope")
+        need(claim.get("assessment_stage") != "original" or kinds == {"original_context"},
+             f"{claim_label}: original assessment uses a later source")
+    if pd.isna(row.original_context_assessed):
+        need(pd.isna(row.original_context_supported) and not original and counts["original"] == 0,
+             f"{label}: unavailable original context has assessment details")
+    else:
+        need((row.original_context_supported, row.original_context_assessed) == (len(first_supported), len(first_assessed)),
+             f"{label}: original-context counts disagree with first-pass claims")
+        need(first_supported == [claim for claim in supported if claim.get("assessment_stage") == "original"],
+             f"{label}: first-pass support disagrees with the final claim records")
+
 for system, g in P.groupby("system"):
     need(len(g) == 20 and g.qid.is_unique, f"{system}: not exactly 20 distinct questions")
     amb = g[g.type.isin(["ambiguous", "unanswerable"])]; mh = g[g.type == "multihop"]; sup, asd = int(g.supported.sum()), int(g.assessed.sum())
@@ -21,6 +61,9 @@ for system, g in P.groupby("system"):
         need(all(len(json.loads(r.tool_log)) == r.tool_calls for r in g.itertuples()), f"{system}: invocation log does not match tool count")
         need((g[["cache_hits", "cache_resumed", "cache_replayed"]].sum(axis=1) <= g.llm_calls).all(),
              f"{system}: cache reads exceed the number of model prompt attempts")
+    if "claim_verdicts" in g:
+        for row in g.itertuples():
+            check_provenance(row)
 need(set(P.groupby("system").qid.apply(frozenset)).__len__() == 1, "systems do not share the same question set")
 d, f = P[P.system == "Agent, no verifier (draft)"].set_index("qid"), P[P.system == "Agentic Verified"].set_index("qid")
 need((d.tool_calls <= f.tool_calls).all() and (d.llm_calls <= f.llm_calls).all() and (d.latency_s <= f.latency_s + 1e-6).all(), "draft-only cost exceeds the verified cost for some question")

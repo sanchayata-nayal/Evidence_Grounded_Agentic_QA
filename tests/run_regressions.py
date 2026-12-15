@@ -118,7 +118,11 @@ def h_flow(prompt, system):
     return dict(answer="The minimum passing mark in a course is 40 out of 100.", cited_ids=["D01-3.1"], action="answer", calculation="")
 STUB["handler"] = h_flow; out = ns["agentic"]("What is the passing mark?", tools=("dense", "table"))
 check("R30", "agentic dense-only", "BM25 must not be called at any stage", "0 sparse calls", called["sparse"], called["sparse"] == 0)
-check("R31", "agentic draft cost", "tool calls before vs after verification", "draft < final", (out["tools_draft"], out["tools"], out["calls_draft"], out["llm_calls"]), out["tools_draft"] < out["tools"] and out["calls_draft"] < out["llm_calls"])
+check("R31", "agentic draft cost", "original evidence is sufficient for verification",
+      "same retrieval cost and more model calls after verification",
+      (out["tools_draft"], out["tools"], out["calls_draft"], out["llm_calls"]),
+      out["tools_draft"] == out["tools"] and out["calls_draft"] < out["llm_calls"]
+      and out["final_verdicts"][0]["assessment_stage"] == "original")
 ns["sparse_search"] = orig_sparse; check("R32", "ACTIVE_USE restored", "after dense-only run", "('sparse','dense')", ns["ACTIVE_USE"], tuple(ns["ACTIVE_USE"]) == ("sparse", "dense"))
 
 exec(compile(open(os.path.join(HERE, "extra_cases.py"), encoding="utf-8").read(), "extra_cases.py", "exec"))

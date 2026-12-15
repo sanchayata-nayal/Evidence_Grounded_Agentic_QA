@@ -557,8 +557,13 @@ def corpus_record(cid):
     return ns["chunk"](ns["CHUNK_IDS"][cid])
 
 def judge_links(*locators):
-    return make_v(lambda: [], lambda n: [dict(claim_id=i, verdict="supported", evidence_id=locators[min(i, len(locators) - 1)],
-                                              answers_amount=True) for i in range(n)])
+    def judge(prompt, system):
+        if "CLAIMS:" not in prompt:
+            return {}
+        claim_ids = map(int, re.findall(r"^(\d+)\. ", prompt.split("CLAIMS:", 1)[1], re.M))
+        return dict(verdicts=[dict(claim_id=i, verdict="supported", evidence_id=locators[min(i, len(locators) - 1)],
+                                   answers_amount=True) for i in claim_ids])
+    return judge
 
 def verify_reply(question, answer, evidence, *links, calc=None):
     STUB["handler"] = judge_links(*links)
@@ -1244,6 +1249,22 @@ for planner, misleading_reader, policy_available, result_expected in (
                if policy_available else trace["iterations"] == 3 and not generated
                and trace["stop_reason"] == "max_cycles_reached_evidence_insufficient"))
 
+deadline_paraphrase = "What is the maximum number of working days for handing in a medical certificate after returning to classes?"
+result, generated = controller_probe(
+    deadline_paraphrase, [deadline_paraphrase], lambda rq: ("D07-1.1",),
+    proposal=programme_request, kind="ambiguous", tools=("sparse",),
+    answer="Within 3 working days of returning to classes.",
+)
+trace = result["trace"]
+check("R148", "policy deadline paraphrase", deadline_paraphrase,
+      "retrieve D07 without a programme clarification or table lookup",
+      (result["action"], trace["iterations"], trace["generator_evidence"]),
+      result["action"] == "answer" and trace["iterations"] == 1 and len(generated) == 1
+      and [tool["tool"] for tool in trace["cycles"][0]["tools"]] == ["sparse"]
+      and trace["cycles"][0]["required_lookup_ids"] is None
+      and not trace["early_clarification"]["proposal_accepted"]
+      and "D07-1.1" in prompt_evidence(generated[0]))
+
 for query, request, cited, result_expected in (
     ("I submitted a medical certificate. Can it still be accepted?", certificate_delay_ask, "D07-1.1", "clarify"),
     ("I submitted a medical certificate. Can it still be accepted?", certificate_rule_ask, "D07-1.1", "abstain"),
@@ -1363,3 +1384,208 @@ trace = result["trace"]
 check("R156", "missing decisive input", "reader supplies one curfew while the student's group remains unknown",
       "keep the hop unresolved and abstain in three cycles", (result["action"], trace["stop_reason"], trace["iterations"]),
       result["action"] == "abstain" and not generated and trace["iterations"] == 3 and not trace["hops"][0]["found"])
+
+
+# Issue 4 follow-up: a cooperative judge must still cite evidence for the exact proposition.
+for claim, expected in (
+    ("Late entry is permitted up to 20 minutes after the scheduled start time.", "unverified"),
+    ("Late entry is permitted up to 30 minutes after the scheduled start time.", "verified"),
+    ("Candidates must report 20 minutes before the scheduled start of the examination.", "verified"),
+    ("Candidates must report 20 minutes after the scheduled start of the examination.", "unverified"),
+    ("A candidate may be admitted 30 minutes before the examination starts.", "unverified"),
+    ("A candidate may enter beyond 30 minutes after the examination starts.", "unverified"),
+    ("Late entry is permitted at least 30 minutes after the examination starts.", "unverified"),
+    ("Candidates may not enter within 30 minutes after the examination starts.", "unverified"),
+    ("No candidate may enter after 30 minutes.", "verified"),
+    ("Candidates must report 20 minutes before the start and may enter up to 30 minutes after the start.", "verified"),
+    ("Candidates must report 20 minutes before the start and may enter up to 20 minutes after the start.", "unverified"),
+):
+    result = verify_reply(item("F2").question, claim, [corpus_record("D02-1.1")], "D02-1.1")
+    check("R157", "timing proposition", claim, expected,
+          (result["status"], result["verdicts"][0]["note"]), result["status"] == expected)
+
+for claim, locator, expected in (
+    ("The Examination Policy sets the re-evaluation fee at Rs 1,200 per course.", "D03-3.1", "unverified"),
+    ("In the Examination Policy, the re-evaluation fee is Rs 1,200 per course.", "D02-2.1", "unverified"),
+    ("According to the Examination Policy, the re-evaluation fee is Rs 1,000 per course.", "D02-2.1", "verified"),
+    ("The Fee and Refund Policy sets the re-evaluation fee at Rs 1,200 per course.", "D03-3.1", "verified"),
+    ("Examination Policy: The re-evaluation fee is Rs 1,200 per course.", "D03-3.1", "unverified"),
+    ("Under the Examination Policy, Section 2.1, the re-evaluation fee is Rs 1,000 per course.", "D02-2.1", "verified"),
+    ("Under the Examination Policy, Section 1.1, the re-evaluation fee is Rs 1,000 per course.", "D02-2.1", "unverified"),
+):
+    result = verify_reply(recheck_q, claim, re_evaluation_evidence, locator)
+    check("R158", "policy title attribution", f"{claim} / {locator}", expected,
+          (result["status"], result["verdicts"][0]["note"]), result["status"] == expected)
+
+
+def cited_vote(prompt, state, *ids):
+    if "CLAIMS:" not in prompt:
+        return {}
+    claim_ids = map(int, re.findall(r"^(\d+)\. ", prompt.split("CLAIMS:", 1)[1], re.M))
+    return dict(verdicts=[dict(claim_id=i, verdict=state, evidence_ids=list(ids), answers_amount=True) for i in claim_ids])
+
+
+STUB["handler"] = lambda prompt, system: cited_vote(prompt, "supported", "D03-2.1", "D03-3.1")
+result = ns["verify"](recheck_q, dict(answer="D03 Section 2.1 charges Rs 1,200 per course for re-evaluation.",
+                                     action="answer", cited=[]), [corpus_record("D03-2.1"), corpus_record("D03-3.1")])
+check("R158", "exact named section", "correct fee cited to a different section of the named document",
+      "the other section cannot lend the fee to the named section", result["status"], result["status"] == "unverified")
+
+for question, claim, cited, expected in (
+    ("What is the MBA tuition fee?", "B.Tech CSE tuition is Rs 120,000.", cse_tuition, "unverified"),
+    ("What is the MBA tuition fee?", "The MBA tuition fee, excluding the hostel fee, is Rs 50,000.", hostel_key, "unverified"),
+    ("What is the MBA tuition fee?", "The MBA tuition fee is Rs 150,000 per month.", tuition_key, "unverified"),
+    ("What is the MBA tuition fee?", "The MBA tuition fee is Rs 150,000 per semester.", tuition_key, "verified"),
+):
+    result = verify_reply(question, claim, [MBA, ROW], cited)
+    check("R159", "programme, field and fee period", claim, expected,
+          (result["status"], result["verdicts"][0]["note"]), result["status"] == expected)
+
+for claim, cited, expected in (
+    ("The minimum attendance for an end-semester examination is 75%.", "D01-2.1", "verified"),
+    ("For semesters starting on 1 July 2025, the minimum attendance for an examination is 70%.", "D09-2.1", "unverified"),
+    ("For semesters starting on or after 1 July 2025, attendance between 70% and 74.9% is condoned without documented medical grounds.",
+     "D09-2.1", "unverified"),
+    ("For semesters starting on or after 1 July 2025, attendance between 70% and 74.9% may be condoned.",
+     "D09-2.1", "unverified"),
+    ("For semesters starting on or after 1 July 2025, attendance between 70% and 74.9% guarantees automatic condonation.",
+     "D09-2.1", "unverified"),
+    ("For all semesters starting on or after 1 July 2025, attendance between 70% and 74.9% may be condoned on documented medical grounds.",
+     "D09-2.1", "verified"),
+    ("For a semester starting on 30 June 2025, attendance between 65% and 74.9% may be condoned on documented medical grounds.",
+     "D01-2.2", "verified"),
+    ("For a semester starting on 1 July 2025, attendance between 65% and 74.9% may be condoned on documented medical grounds.",
+     "D01-2.2", "unverified"),
+):
+    result = verify_reply(item("F1").question, claim, attendance_evidence, cited)
+    verdict = result["verdicts"][0]
+    check("R160", "scope and medical grounds", claim, expected,
+          (result["status"], verdict["evidence_ids"], verdict["note"]),
+          result["status"] == expected and (expected != "verified" or "condoned" not in claim or "D09-1.1" in verdict["evidence_ids"]))
+
+for claim, cited, expected in (
+    ("Because the medical certificate was submitted five working days after returning, the scholarship is renewed.",
+     "D07-1.1", "unverified"),
+    ("The certificate was submitted five working days after returning, which exceeds the 5 working day deadline.",
+     "D07-1.1", "unverified"),
+    ("The certificate was submitted five working days after returning, which exceeds the 3 working day deadline.",
+     "D07-1.1", "verified"),
+    ("The medical certificate must be submitted within 5 working days.", "D02-3.1", "unverified"),
+    ("The medical certificate was submitted five working days after returning and is accepted.", "D07-1.1", "unverified"),
+):
+    result = verify_reply(q_m3, claim, certificate_evidence, cited)
+    verdict = result["verdicts"][0]
+    check("R161", "premise and policy separation", claim, expected,
+          (result["status"], verdict["support_scope"], verdict["number_sources"]),
+          result["status"] == expected and len(ns["policy_verdicts"](result["verdicts"])) == 1
+          and (expected != "verified"
+               or {(item["value"], item["source"]) for item in verdict["number_sources"]} == {(5, "question"), (3, "D07-1.1")}))
+
+STUB["handler"] = lambda prompt, system: cited_vote(prompt, "not_established")
+result = ns["verify"](q_m3, dict(answer="The medical certificate was submitted five working days after returning.",
+                                cited=[], action="answer"), certificate_evidence)
+check("R161", "premise and policy separation", "pure case restatement with an uncooperative judge",
+      "a question premise only, with equal zero first-pass and final policy counts",
+      (result["status"], result["original_context"]["assessed"], result["verdicts"][0]["support_scope"]),
+      result["status"] == "verified" and result["original_context"]["assessed"] == 0
+      and not ns["policy_verdicts"](result["verdicts"]) and result["verdicts"][0]["support_scope"] == "question")
+
+
+def provenance_probe(original_id, later_id, text, first_supports, citations=()):
+    """Run RAG and real assessment entry points with controlled retrieval and verdicts."""
+    judge_prompts = []
+    previous_search = ns["hybrid_search"]
+    previous_model = STUB["handler"]
+
+    def retrieve(query, k=5, use=None):
+        index = ns["CHUNK_IDS"][original_id if not judge_prompts else later_id]
+        return [(index, 0.4, 1.0, 0.5)]
+
+    def model(prompt, system):
+        if "CLAIMS:" in prompt:
+            now = dict(re.findall(r'<evidence id="([^"]+)"[^>]*>(.*?)</evidence>', prompt, re.S))
+            judge_prompts.append(now)
+            claim_body = prompt.split("CLAIMS:", 1)[1]
+            decisions = []
+            for ident, claim in re.findall(r"^(\d+)\. (.+)$", claim_body, re.M):
+                key = "D02-2.1" if "1,000" in claim else "D03-3.1"
+                supported = key in now and (first_supports or len(judge_prompts) > 1)
+                decisions.append(dict(claim_id=int(ident), verdict="supported" if supported else "not_established",
+                                      evidence_ids=[key] if supported else [], answers_amount=supported))
+            return dict(verdicts=decisions)
+        if "atomic factual claims" in prompt:
+            return {}
+        return dict(answer=text, action="answer", cited_ids=list(citations))
+
+    try:
+        ns["hybrid_search"] = retrieve
+        STUB["handler"] = model
+        res = ns["rag"](recheck_q)
+        res["support"] = ns["support_record"](recheck_q, res, res["evidence"])
+        return res, judge_prompts
+    finally:
+        STUB["handler"] = previous_model
+        ns["hybrid_search"] = previous_search
+
+
+for raw_citations, invalid_expected in (
+    (("D02-2.1",), []),
+    (("D02-2.1", "D77-9.9", "D03-3.1"), ["D77-9.9", "D03-3.1"]),
+):
+    result, prompts = provenance_probe("D02-2.1", "D03-3.1",
+                                       "D02 charges Rs 1,000 per course for re-evaluation.", True, raw_citations)
+    check("R162", "RAG citation membership", raw_citations, invalid_expected,
+          (result["cited"], result["invalid_citations"], result["cites_retrieved"]),
+          tuple(result["cited"]) == raw_citations and result["valid_citations"] == ["D02-2.1"]
+          and result["invalid_citations"] == invalid_expected
+          and result["cites_retrieved"] == (not invalid_expected) and len(prompts) == 1
+          and result["support"]["original_context"]["supported"] == 1)
+
+claims_both = "D02 charges Rs 1,000 per course for re-evaluation. D03 charges Rs 1,200 per course for re-evaluation."
+result, prompts = provenance_probe("D02-2.1", "D03-3.1", claims_both, True)
+support = result["support"]
+trace = [(v["claim_id"], v["assessment_stage"], v["support_scope"]) for v in support["verdicts"]]
+check("R163", "RAG support provenance", "claim 0 comes from D02; the response's second claim needs D03 found later",
+      "1/2 supported originally; 2/2 after verification, with stable ID 1 for the new support", trace,
+      support["original_context"]["supported"] == 1 and support["original_context"]["assessed"] == 2
+      and support["supported"] == support["assessed"] == 2
+      and trace == [(0, "original", "original_context"), (1, "supplemental", "supplemental")]
+      and "D03-3.1" not in prompts[0] and "D03-3.1" in prompts[1])
+
+result, prompts = provenance_probe("D03-3.1", "D02-2.1",
+                                   "D03 charges Rs 1,200 per course for re-evaluation.", False)
+support = result["support"]
+verdict = support["verdicts"][0]
+check("R163", "RAG support provenance", "the second pass accepts a claim citing the original D03 passage",
+      "0/1 original; 1/1 supported later using an original-context source",
+      (support["original_context"]["supported"], support["supported"], verdict["assessment_stage"], verdict["support_scope"]),
+      support["original_context"]["supported"] == 0 and support["original_context"]["assessed"] == 1
+      and support["supported"] == support["assessed"] == 1 and verdict["assessment_stage"] == "supplemental"
+      and verdict["support_scope"] == "original_context" and verdict["evidence_origins"] == {"D03-3.1": "original_context"}
+      and support["supplemental_evidence_ids"] == ["D02-2.1"] and ns["count_assessment_support"](support["verdicts"], "supplemental") == 1)
+
+# Use the same claim records the notebook writes, through the Task 5 exporter.
+from ast import FunctionDef, Module, parse
+model_exports = next(c.source for c in nb.cells if c.cell_type == "code" and "def record(system, it, res" in c.source)
+record_function = next(node for node in parse(model_exports).body if isinstance(node, FunctionDef) and node.name == "record")
+exec(compile(Module(body=[record_function], type_ignores=[]), "<Task 5 record>", "exec"), ns)
+exported = ns["record"]("RAG", item("C1"), result, support["verdicts"], support["status"])
+check("R164", "Task 5 claim counts", "the second assessment cites an original source and is exported",
+      "0 original, 1 later assessment, 0 supplemental-source supports",
+      (exported["original_context_supported"], exported["supplemental_assessment_supported"], exported["supplemental_supported"]),
+      (exported["original_context_supported"], exported["supplemental_assessment_supported"], exported["supplemental_supported"]) == (0, 1, 0)
+      and ns["json"].loads(exported["claim_verdicts"]) == support["verdicts"]
+      and ns["json"].loads(exported["original_context_verdicts"]) == support["original_context"]["verdicts"])
+
+STUB["handler"] = judge_links("D03-3.1")
+final, attempts, status = ns["verify_and_correct"](
+    recheck_q, dict(answer="D03 charges Rs 1,200 per course for re-evaluation.", cited=["D03-3.1"], action="answer"),
+    [corpus_record("D03-3.1")],
+)
+check("R164", "Task 4 verification log", "valid fee already supported by the generation context",
+      "one verification attempt with original support and no supplemental evidence",
+      (status, len(attempts), attempts[0]["original_context"].get("supported")),
+      status == "verified" and len(attempts) == 1 and attempts[0]["original_context"]["supported"] == 1
+      and attempts[0]["verdicts"][0]["assessment_stage"] == "original" and not attempts[0]["supplemental_evidence_ids"]
+      and final["cited"] == ["D03-3.1"])
+STUB["handler"] = None

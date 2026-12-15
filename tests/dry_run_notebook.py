@@ -16,7 +16,10 @@ def fake(prompt, system="", max_tokens=350):
     if "atomic factual claims" in prompt:
         a = prompt.split("ANSWER:")[1].split("Split the answer")[0].strip(); return dict(claims=[x for x in re.split(r"(?<=[.!?])\s+", re.sub(r"\[Calculated:[^\]]*\]", "", a)) if len(x.split()) >= 3][:12])
     if "CLAIMS:" in prompt:
-        ids = first_ids(prompt); n = len(re.findall(r"^\d+\. ", prompt.split("CLAIMS:")[1], re.M)); return dict(verdicts=[dict(claim_id=i, verdict="supported", evidence_id=(ids[0] if ids else ""), answers_amount=True) for i in range(n)])
+        ids = first_ids(prompt)
+        claim_ids = map(int, re.findall(r"^(\d+)\. ", prompt.split("CLAIMS:", 1)[1], re.M))
+        return dict(verdicts=[dict(claim_id=i, verdict="supported", evidence_id=(ids[0] if ids else ""),
+                                   answers_amount=True) for i in claim_ids])
     ids = first_ids(prompt)
     if ids:
         txt = re.search(r">([^<]+)</evidence>", prompt).group(1); return dict(answer=txt, cited_ids=ids[:1], action="answer", calculation="")

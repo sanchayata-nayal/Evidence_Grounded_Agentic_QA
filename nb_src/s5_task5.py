@@ -8,7 +8,7 @@ md(r'''# Task 5: Controlled comparative evaluation and error analysis
 
 **Setup and controls.** The three systems (Direct LLM, RAG, Agentic Verified) answer the same frozen 20 questions with the same model, temperature 0, seed 42 and the same encoder. RAG uses hybrid top-5 retrieval. The agent uses up to 4 chunks per tool and cycle, an evidence pool of at most 10, and at most 3 planning cycles. Hardware and library versions are in the run record in Section 0. Every record below comes from this run's per-item export, so each total can be recomputed from `per_item_records.csv`.
 
-**Metric definitions.** All six metrics are recomputed from `per_item_records.csv` by `tests/recompute_metrics.py`.
+**Metric definitions.** All six metrics are recomputed from `per_item_records.csv` by `tests/recompute_metrics.py`. The per-item claim records also allow the original-context tally and the later support tally to be checked independently. A claim accepted on the supplemental pass contributes to the later tally even when its cited passage came from the original context.
 * **Automatic correctness**: the Task 2 rubric checks the action and required content. Human adjudication of the main-system answers is recorded separately.
 * **Grounding**: supported policy claims divided by assessed policy claims in the emitted text, using the evidence available to the judge. The judge can retrieve additional evidence during assessment. The RAG original-context counts show support using only its generation input. Direct has no generation evidence. The agent's operational judge also shaped its responses, which can favor the agent in this comparison.
 * **Appropriate clarification or abstention**: among the 8 ambiguous and unanswerable items, the share that passes the full rubric. The **raw action agreement** (the action label alone) is reported next to it, so a right label with a useless question does not count as appropriate.
@@ -27,16 +27,21 @@ VARIANTS = {
  "Agent, dense only": dict(planner=True, slot_rules=True, dependency_templates=True, verifier=True, agent_retrievers=["dense", "table"], verifier_retrievers=["dense"], note="BM25 removed from agent retrieval, retriever escalation, verifier retrieval and correction retrieval"),
 }
 json.dump(VARIANTS, open(f"{OUT}/variant_settings.json", "w"), indent=1)
-def record(system, it, res, verdicts, support_status, discarded=0):
-    verdicts = policy_verdicts(verdicts)
-    sc = score_item(it, res); sup = sum(x["verdict"] == "supported" for x in verdicts)
-    context = res.get("support", {}).get("original_context", {})
+def record(system, it, res, verdicts, support_status, discarded=0, assessment=None):
+    policy_claims = policy_verdicts(verdicts)
+    sc = score_item(it, res); sup = sum(x["verdict"] == "supported" for x in policy_claims)
+    assessment = res.get("support", {}) if assessment is None else assessment
+    context = assessment.get("original_context", {})
     tool_log = res["tool_log"]
     retrievers = sorted({name for _, name in tool_log if name in ("sparse", "dense", "table")})
     return dict(system=system, qid=it.qid, type=it.type, question=it.question, expected_action=it.expected_action, gold_answer=it.gold_answer, action=res["action"], action_match=sc["action_match"], answer=res["answer"],
-                cited=",".join(res.get("cited", [])), correct=sc["correct"], reasons="; ".join(sc["reasons"]), support_status=support_status, supported=sup, assessed=len(verdicts), discarded_claims=discarded,
+                cited=",".join(res.get("cited", [])), invalid_citations=json.dumps(res.get("invalid_citations", [])),
+                correct=sc["correct"], reasons="; ".join(sc["reasons"]), support_status=support_status, supported=sup, assessed=len(policy_claims), discarded_claims=discarded,
                  original_context_supported=context.get("supported"), original_context_assessed=context.get("assessed"),
-                 supplemental_supported=sum(x.get("support_scope") == "supplemental" for x in verdicts),
+                 supplemental_supported=sum(x.get("support_scope") == "supplemental" for x in policy_claims),
+                 supplemental_assessment_supported=count_assessment_support(policy_claims, "supplemental"),
+                 reference_assessment_supported=count_assessment_support(policy_claims, "reference"),
+                 claim_verdicts=json.dumps(verdicts), original_context_verdicts=json.dumps(context.get("verdicts", [])),
                  latency_s=round(res["latency"], 3), tool_calls=res["tools"], llm_calls=res["llm_calls"], tool_log=json.dumps(tool_log),
                  cache_hits=res["cache_hits"], cache_resumed=res["cache_resumed"], cache_replayed=res["cache_replayed"],
                  retrievers_called="+".join(retrievers), sparse_called="sparse" in retrievers)
@@ -44,7 +49,9 @@ def record(system, it, res, verdicts, support_status, discarded=0):
 AB_NP = {it.qid: agentic(it.question, planner=False) for it in BK.itertuples()}
 AB_DO = {it.qid: agentic(it.question, tools=("dense", "table")) for it in BK.itertuples()}
 def agent_rec(name, it, a):
-    return record(name, it, a, a["final_verdicts"], a["support_status"], discarded=len(a["discarded_verdicts"]))
+    assessment = a["log"][-1] if a["log"] else {}
+    return record(name, it, a, a["final_verdicts"], a["support_status"],
+                  discarded=len(a["discarded_verdicts"]), assessment=assessment)
 REC = []
 for it in BK.itertuples():
     b = BASE[it.qid]; d, r, a = b["direct"], b["rag"], AG[it.qid]
@@ -52,7 +59,8 @@ for it in BK.itertuples():
     REC.append(record("RAG", it, r, r["support"]["verdicts"], r["support"]["status"]))
     REC.append(agent_rec("Agentic Verified", it, a))
     dr = a["draft"] | a["draft_cost"]
-    REC.append(record("Agent, no verifier (draft)", it, dr, a["first_verdicts"], a["draft_support_status"]))
+    REC.append(record("Agent, no verifier (draft)", it, dr, a["first_verdicts"], a["draft_support_status"],
+                      assessment=a["log"][0] if a["log"] else {}))
     REC.append(agent_rec("Agent, no planner (fixed routing)", it, AB_NP[it.qid])); REC.append(agent_rec("Agent, dense only", it, AB_DO[it.qid]))
 P = pd.DataFrame(REC); P.to_csv(f"{OUT}/per_item_records.csv", index=False)
 print("per-item records:", len(P), "rows =", P.system.nunique(), "systems and variants x", P.qid.nunique(), "questions")
@@ -72,6 +80,8 @@ SUMM = pd.DataFrame([summarise(P[P.system == s]) for s in ORDER])
 print("MAIN COMPARISON"); display(SUMM.iloc[:3]); print("ABLATIONS (full agent first)"); display(SUMM.iloc[[2, 3, 4, 5]])
 rag_context = P[P.system == "RAG"]
 print(f"RAG original-context support: {int(rag_context.original_context_supported.sum())}/{int(rag_context.original_context_assessed.sum())} assessed claims.")
+print(f"RAG claims first supported on the second pass: {int(rag_context.supplemental_assessment_supported.sum())}. "
+      f"Claims supported by a supplemental source: {int(rag_context.supplemental_supported.sum())}.")
 SUMM.iloc[:3].to_csv(f"{OUT}/comparison_table.csv", index=False); SUMM.iloc[[2, 3, 4, 5]].to_csv(f"{OUT}/ablation_table.csv", index=False)
 cat = P.pivot_table(index="type", columns="system", values="correct", aggfunc="sum")[ORDER]; print("Correct per category (of 4)"); display(cat)
 pv = P.pivot(index="qid", columns="system", values="correct")
@@ -186,7 +196,7 @@ md(r'''## Reproducibility
 ## Use of generative AI (disclosure)
 * **Tool:** Devin (Cognition), an AI coding assistant, used through the Devin Desktop application. The model and backend that generated the answers are listed in the run record.
 * **What Devin was used for:** writing the first versions of the code (retrieval, baselines, agent, verifier, evaluation), writing the synthetic NIT documents and tables, drafting the explanation text, and, in a later repair round, changing the code to fix the defects found in an independent audit (scoring rubric, dependent hops, claim checks, ablation controls, run records).
-* **What the team does with it:** reviews and runs the work, checks the outputs against the evidence in `outputs/`, and is responsible for the final content.
+* **What the team does with it:** reviews and runs the work, checks the outputs against the evidence in `outputs/`, and is responsible for the final content. The member-wise split is in `Team_Contribution_Table.docx`.
 * **Tests and checks:** the rubric self-test and the regression tests in `tests/` (stubbed model, no results taken from them), the fault injection and stress tests in Task 4, and the review sheet for the 60 outputs.
 * **Not borrowed:** the corpus is original and synthetic. Libraries are listed in `requirements.txt` and in the references.
 
