@@ -70,11 +70,21 @@ def make_h(found_fn):
 Q_M1, Q_M2 = BKd.set_index("qid").question["M1"], BKd.set_index("qid").question["M2"]
 STUB["handler"] = make_h(lambda sub: (True, "FINDING-ONE" if "Which rule or rate" in sub else "FINDING-TWO")); reset_meters()
 r1 = ns["agent_core"](Q_M1); t1 = r1["trace"]
-check("R58", "agent", "M1 builds two required dependent hops; hop 2 query contains the hop 1 finding and uses the table tool", "2 hops, depends_on 1, FINDING-ONE in query, table", (len(t1["hops"]), t1["hops"][1]["depends_on"], t1["cycles"][1]["retrieval_query"][-40:], [u["tool"] for u in t1["cycles"][1]["tools"]]),
-      len(t1["hops"]) == 2 and t1["hops"][1]["depends_on"] == 1 and "FINDING-ONE" in t1["cycles"][1]["retrieval_query"] and [u["tool"] for u in t1["cycles"][1]["tools"]] == ["table"] and t1["stop_reason"] == "plan_complete")
-STUB["handler"] = make_h(lambda sub: (True, "FINDING-ONE" if "consequence of the event" in sub else "FINDING-TWO")); reset_meters()
+first = t1["hops"][0]["finding"]
+check("R58", "agent", "M1 hop 2 uses the accepted withdrawal finding and structured lookup",
+      "two dependent hops, the 50% rule in query 2, table tool",
+      (len(t1["hops"]), first, t1["stop_reason"]),
+      len(t1["hops"]) == 2 and t1["hops"][1]["depends_on"] == 1 and "50%" in first
+      and first in t1["cycles"][1]["retrieval_query"] and [u["tool"] for u in t1["cycles"][1]["tools"]] == ["table"]
+      and t1["stop_reason"] == "plan_complete")
+STUB["handler"] = make_h(lambda sub: (True, "FINDING")); reset_meters()
 r2 = ns["agent_core"](Q_M2); t2 = r2["trace"]
-check("R59", "agent", "M2 builds an event then effect chain, second query contains the first finding", "2 hops, FINDING-ONE", (len(t2["hops"]), t2["cycles"][1]["retrieval_query"][-30:]), len(t2["hops"]) == 2 and "FINDING-ONE" in t2["cycles"][1]["retrieval_query"] and t2["generator_evidence"] is not None)
+first = t2["hops"][0]["finding"]
+check("R59", "agent", "M2 retrieves the scholarship rule using the accepted course penalty",
+      "two hops, the F grade finding in query 2",
+      (len(t2["hops"]), first, t2["stop_reason"]),
+      len(t2["hops"]) == 2 and "F grade" in first and first in t2["cycles"][1]["retrieval_query"]
+      and t2["stop_reason"] == "plan_complete")
 STUB["handler"] = make_h(lambda sub: (False, "")) ; reset_meters()
 r3 = ns["agent_core"](Q_M1)
 check("R60", "agent", "first required hop never resolved: no plan_complete, no answer, second hop never started", "abstain, dependency_unresolved, only hop 1 attempted", (r3["action"], r3["trace"]["stop_reason"], {c["hop"] for c in r3["trace"]["cycles"]}),
@@ -348,7 +358,7 @@ check("R104", "calculator", "M1 MBA withdrawal refund", "ok 75000",
       (result["status"], result["value"]), result["status"] == "ok" and result["value"] == 75000)
 
 # Issue 2: a dependent step must resolve the value it was asked to find.
-rate_finding = "50% of the tuition fee is refunded."
+rate_finding = "On withdrawal within the first 14 days of the semester, 50% of the tuition fee is refunded."
 tuition_key = "T-FEE-MBA|tuition_per_semester_inr"
 hostel_key = "T-FEE-MBA|hostel_fee_per_semester_inr"
 q_m3 = item("M3").question
@@ -372,8 +382,13 @@ try:
     ns["TOOLS"]["sparse"] = ns["TOOLS"]["dense"] = lambda query: [dict(D31, field="", status="ok")]
     invalid_reads = (
         (rate_finding, {}),
+        (rate_finding, {tuition_key: 150000}),
         ("The MBA hostel fee is Rs 50,000.", {hostel_key: 50000}),
+        ("The MBA hostel fee is Rs 150,000.", {tuition_key: 150000}),
         ("The MBA tuition is Rs 50,000.", {tuition_key: 50000}),
+        ("The MBA tuition is Rs 50,000.", {tuition_key: 150000}),
+        ("The MBA tuition is Rs 150,000 per year.", {tuition_key: 150000}),
+        ("The MBA tuition is not Rs 150,000.", {tuition_key: 150000}),
     )
     for finding, lookup_values in invalid_reads:
         STUB["handler"] = dependent_model(finding, lookup_values)
@@ -421,7 +436,7 @@ def late_payment_model(values):
                         subquestions=["Find the late payment rule", "Find the tuition and hostel fees"], clarification="")
         if '"sub_answer"' in prompt:
             if "Which rule or rate applies" in prompt.split("QUESTION:")[-1][:80]:
-                return dict(found=True, sub_answer="A late fee of Rs 500 per week is charged.", evidence_ids=["D03-1.1"])
+                return reader_fixture(prompt)
             return dict(found=True, sub_answer="Here are the base fee amounts.", evidence_ids=list(values),
                         lookup_values=[dict(evidence_id=key, value=value) for key, value in values.items()])
         return dict(action="answer", answer="The total is Rs 166,000.", calculation="120000+45000+500*2",
@@ -932,3 +947,217 @@ for answer, sources, expected in (
           (draft["calc"]["value"], attempts[0]["status"], final["action"], status),
           draft["calc"]["value"] == 166000 and status == expected
           and (expected == "verified" or (attempts[0]["status"] == "requested_fact_missing" and final["action"] == "abstain")))
+
+
+# Issue 2 follow-up: check required subgoals and the evidence in the actual synthesis prompt.
+def controller_probe(question, subs, sparse, dense=None, read=None, kind="factual",
+                     tools=("sparse", "dense", "table"), answer="Fixture synthesis.", expression=""):
+    generated = []
+
+    def model(prompt, system):
+        if system == ns["PLAN_SYS"]:
+            return dict(qtype=kind, tools=list(tools), subquestions=subs, clarification="")
+        if system == ns["STEP_SYS"]:
+            reply = read(prompt) if read else None
+            return reply if reply is not None else reader_fixture(prompt)
+        generated.append(prompt)
+        return dict(action="answer", answer=answer, calculation=expression, cited_ids=[])
+
+    def results(provider, query):
+        return [dict(corpus_record(hit) if isinstance(hit, str) else hit, field="", status="ok")
+                for hit in provider(query)]
+
+    previous_tools = ns["TOOLS"].copy()
+    previous_model = STUB["handler"]
+    try:
+        ns["TOOLS"]["sparse"] = lambda rq: results(sparse, rq)
+        ns["TOOLS"]["dense"] = lambda rq: results(dense, rq) if dense else []
+        STUB["handler"] = model
+        reset_meters()
+        result = ns["agent_core"](question, tools=tools)
+        return result, generated
+    finally:
+        ns["TOOLS"].update(previous_tools)
+        STUB["handler"] = previous_model
+
+
+def prompt_evidence(prompt):
+    return dict(re.findall(r'<evidence id="([^"]+)"[^>]*>(.*?)</evidence>', prompt, re.S))
+
+
+def m3_probe(include_certificate, read=None):
+    hits = {
+        "Which attendance condonation range": (
+            ("D09-2.1", "D05-1.1", "D02-1.1"), ("D09-1.1", "D04-3.1", "D06-3.1")
+        ),
+        "What is the medical certificate": (
+            ("D03-1.1", "D08-1.1", "D04-1.1"),
+            ("D01-1.1", "D05-2.1", "D07-1.1" if include_certificate else "D07-2.1")
+        ),
+        "What minimum course attendance": (
+            ("D01-2.1", "D06-2.1", "D10-1.2"), ("D06-1.1", "D05-4.1", "D03-2.1")
+        ),
+    }
+
+    def retrieve(query, index):
+        return next((pair[index] for prefix, pair in hits.items() if query.startswith(prefix)), ("D09-2.1",))
+
+    return controller_probe(
+        q_m3, ["Find the revised condonation rule."],
+        lambda rq: retrieve(rq, 0), dense=lambda rq: retrieve(rq, 1), read=read,
+        answer="No. A late certificate is not accepted and the student falls below 75% attendance.",
+    )
+
+
+result, synthesis = m3_probe(False)
+trace = result["trace"]
+check("R138", "required subgoals", "M3 is called factual and only the first policy is established",
+      "scope and range accepted, missing certificate leaves hop 2 unresolved during three cycles",
+      (trace["stop_reason"], trace.get("unresolved_hop"), trace["iterations"], len(synthesis)),
+      trace["plan"].get("planner_qtype") == "factual" and len(trace["hops"]) == 3
+      and trace["hops"][0]["evidence_ids"] == ["D09-2.1", "D09-1.1"]
+      and trace["iterations"] == 3 and trace.get("unresolved_hop") == 2 and result["action"] == "abstain"
+      and trace["hops"][2]["attempts"] == 0 and not synthesis and not trace["generator_evidence"])
+
+result, synthesis = m3_probe(True)
+trace = result["trace"]
+accepted_ids = ["D09-2.1", "D09-1.1", "D07-1.1", "D01-2.1"]
+actual_blocks = prompt_evidence(synthesis[0]) if synthesis else {}
+check("R139", "synthesis context", "M3 certificate ranks sixth in its reader context",
+      "all four accepted source IDs lead the actual ten-record generation prompt",
+      (trace["stop_reason"], list(actual_blocks)[:4], len(actual_blocks)),
+      result["action"] == "answer" and trace["iterations"] == 3 and len(synthesis) == 1
+      and [c["found"] for c in trace["cycles"]] == [True, True, True]
+      and "D07-1.1" in trace["cycles"][1]["evidence_sent_to_reader"][5:6]
+      and list(actual_blocks)[:4] == accepted_ids and len(actual_blocks) == 10
+      and trace["generator_evidence"] == list(actual_blocks)
+      and "within 3 working days" in actual_blocks["D07-1.1"]
+      and "EARLIER FINDINGS: " + " | ".join(trace["generator_findings"]) in synthesis[0])
+
+
+def wrong_deadline(prompt):
+    if "QUESTION: What is the medical certificate" in prompt:
+        return dict(found=True, sub_answer="A certificate may be submitted within 5 working days.",
+                    evidence_ids=["D07-1.1"])
+
+
+result, synthesis = m3_probe(True, wrong_deadline)
+trace = result["trace"]
+check("R140", "policy finding", "M3 reader repeats the student's five-day delay as the deadline",
+      "D07-1.1 cannot support that finding and no synthesis runs",
+      (trace["stop_reason"], trace.get("unresolved_hop"), trace["iterations"]),
+      result["action"] == "abstain" and trace.get("unresolved_hop") == 2
+      and trace["iterations"] == 3 and not synthesis)
+
+for answer, cited, rejected_hop in (
+    ("The merit scholarship requires 85% attendance for renewal.", "D05-2.1", 2),
+    ("A scholar found guilty of misconduct keeps the scholarship for that academic year.", "D05-4.1", 2),
+    ("For a first offence the student receives zero marks in the affected assessment component and a written warning.",
+     "D06-2.1", 1),
+    ("", "", None),
+):
+    def misconduct_read(prompt):
+        if cited and ((rejected_hop == 1 and "QUESTION: What is the course penalty" in prompt)
+                      or (rejected_hop == 2 and "QUESTION: How does a finding" in prompt)):
+            return dict(found=True, sub_answer=answer, evidence_ids=[cited])
+
+    result, synthesis = controller_probe(
+        Q_M2, ["Find the policy."],
+        lambda rq: ("D06-2.1",) if rq.startswith("What is the course penalty") else ("D05-2.1", "D05-4.1"),
+        read=misconduct_read,
+    )
+    trace = result["trace"]
+    ok = (result["action"] == "abstain" and trace.get("unresolved_hop") == rejected_hop
+          and trace["iterations"] == 3 and not synthesis) if rejected_hop else (
+          result["action"] == "answer" and trace["iterations"] == 2 and len(synthesis) == 1
+          and trace["generator_evidence"][:2] == ["D06-2.1", "D05-4.1"]
+          and "F grade" in trace["hops"][0]["finding"] and "loses the scholarship" in trace["hops"][1]["finding"])
+    check("R141", "policy finding", answer or "valid second offence penalty and scholarship-loss provisions",
+          f"no synthesis, hop {rejected_hop} unresolved" if rejected_hop else "two accepted findings in synthesis",
+          (trace["stop_reason"], trace.get("unresolved_hop"), trace["generator_evidence"][:2]), ok)
+
+wrong_band = "On withdrawal before the semester starts, 90% of the tuition fee is refunded."
+result, synthesis = controller_probe(
+    Q_M1, [Q_M1], lambda rq: ("D03-2.1",),
+    read=lambda prompt: dict(found=True, sub_answer=wrong_band, evidence_ids=["D03-2.1"]),
+)
+trace = result["trace"]
+check("R142", "refund dependency", "M1 reader quotes the actual 90% rule for the wrong timing",
+      "day-10 rule hop remains unresolved for three cycles",
+      (trace.get("unresolved_hop"), trace["iterations"], len(synthesis)),
+      result["action"] == "abstain" and trace.get("unresolved_hop") == 1
+      and trace["iterations"] == 3 and not synthesis)
+
+modified_refund = corpus_record("D03-2.1")
+modified_refund["text"] = modified_refund["text"].replace("50% of the tuition fee", "60% of the tuition fee")
+for rule, rate, total in ((corpus_record("D03-2.1"), "50%", 75000), (modified_refund, "60%", 90000)):
+    result, synthesis = controller_probe(
+        Q_M1, [Q_M1], lambda rq: (rule,), answer=f"The tuition refund is Rs {total:,}.",
+        expression=f"150000 * {int(rate.rstrip('%')) / 100}",
+    )
+    trace = result["trace"]
+    blocks = prompt_evidence(synthesis[0]) if synthesis else {}
+    calculation = (result.get("calc") or {}).get("value")
+    check("R143", "refund dependency", f"M1 with a {rate} rate in the retrieved rule",
+          f"two accepted source IDs lead synthesis and the verified refund is Rs {total:,}",
+          (trace["stop_reason"], list(blocks), calculation),
+          result["action"] == "answer" and trace["iterations"] == 2 and calculation == total
+          and list(blocks)[:2] == ["D03-2.1", tuition_key] and rate in trace["generator_findings"][0]
+          and "150000" in trace["generator_findings"][1])
+
+for programme, plan_programme, tools, status in (
+    ("B.Tech Civil", "B.Tech Civil", ("sparse", "table"), "not_found"),
+    ("B.Tech Civil", "B.Tech CSE", ("sparse", "table"), "not_found"),
+    ("B.Tech CSE", "B.Tech CSE", ("sparse", "table"), "ok"),
+    ("B.Tech CSE", "B.Tech CSE", ("sparse",), None),
+    ("B.Tech Civil", "B.Tech Civil", ("sparse",), None),
+):
+    query = f"What is the tuition fee for {programme}?"
+    subquestion = f"What is the tuition fee for {plan_programme}?"
+    civil = programme == "B.Tech Civil"
+
+    def civil_read(prompt):
+        if civil:
+            return dict(found=True, sub_answer="B.Tech Civil tuition is Rs 120000.", evidence_ids=[cse_tuition],
+                        lookup_values=[dict(evidence_id=cse_tuition, value=120000)])
+
+    result, synthesis = controller_probe(
+        query, [subquestion], lambda rq: ("T-FEE-B.Tech CSE",), tools=tools,
+        read=civil_read, answer=f"The tuition fee for {programme} is Rs 120,000.",
+    )
+    trace = result["trace"]
+    statuses = next((u["statuses"] for u in trace["cycles"][0]["tools"] if u["tool"] == "table"), [])
+    blocks = prompt_evidence(synthesis[0]) if synthesis else {}
+    check("R144", "table route", f"{programme} through {tools}, planned subquestion about {plan_programme}",
+          "bounded abstention" if civil else "Rs 120,000 and exact CSE tuition field in synthesis",
+          (result["action"], statuses, trace["generator_evidence"][:1]),
+          ((status in statuses) if status else not statuses)
+          and (result["action"] == "abstain" and not synthesis and trace["iterations"] == 3 if civil
+               else result["action"] == "answer" and "120000" in blocks.get(cse_tuition, "")
+               and trace["hops"][0]["evidence_ids"] == [cse_tuition] and "Rs 120,000" in result["answer"]))
+
+topics = {"When is the review meeting?": "The date of the review meeting is Thursday.",
+          "What is the appeal window?": "The appeal window is five days.",
+          "Who decides the appeal?": "The dean decides the appeal."}
+base_record = corpus_record("D06-3.1")
+
+
+def crowded_hop(rq):
+    subquestion = next(question for question in topics if rq.startswith(question))
+    return [dict(base_record, chunk_id=f"fixture-{list(topics).index(subquestion)}-{k}", text=topics[subquestion])
+            for k in range(4)]
+
+
+def cite_current(prompt):
+    evidence = prompt_evidence(prompt)
+    return dict(found=True, sub_answer=next(iter(evidence.values())), evidence_ids=list(evidence))
+
+
+result, synthesis = controller_probe("Explain the review and the appeal process.", list(topics),
+                                     crowded_hop, read=cite_current, kind="multihop", tools=("sparse",))
+trace = result["trace"]
+check("R145", "synthesis cap", "12 accepted evidence records from three dependent hops",
+      "explicit abstention before synthesis when the ten-record budget cannot hold them",
+      (trace["stop_reason"], trace["iterations"], len(synthesis)),
+      result["action"] == "abstain" and trace["stop_reason"] == "synthesis_evidence_limit"
+      and trace["iterations"] == 3 and all(h["found"] for h in trace["hops"]) and not synthesis)

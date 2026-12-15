@@ -57,7 +57,12 @@ def prepare_workspace(root, run_id):
 def reader_fixture(prompt, prefix=""):
     blocks = dict(re.findall(r'<evidence id="([^"]+)"[^>]*>(.*?)</evidence>', prompt, re.S))
     required = re.search(r"^Required lookup IDs: (\[.*\])$", prompt, re.M)
-    if required:
+    policy = re.search(r"^Applicable policy excerpts: (\{.*\})$", prompt, re.M)
+    if policy:
+        for key, quote in json.loads(policy[1]).items():
+            if key in blocks:
+                return dict(sub_answer=quote, found=True, evidence_ids=[key])
+    elif required:
         fields = json.loads(required[1])
         lookup_values = []
         for field in fields:
