@@ -1,0 +1,347 @@
+# Executed inside run_regressions.py (shares ns, STUB, check, item). Regression checks for the full-marks repair. Fixtures only, not run evidence.
+import re
+BKd, HKd, CHd = ns["BK"], ns["HK"], ns["CH"]
+def reset_meters(): ns["reset"]()
+
+# ---------------------------------------------------------------- benchmark composition and provenance
+check("R40", "benchmark", "20 questions, unique, 4 per type, rationale, ids resolve", "all true", (len(BKd), BKd.question.is_unique, BKd.type.value_counts().eq(4).all(), (BKd.rationale.str.len() > 20).all()),
+      len(BKd) == 20 and BKd.question.is_unique and BKd.type.value_counts().eq(4).all() and (BKd.rationale.str.len() > 20).all() and all(s in ns["CHUNK_IDS"] for ss in BKd.gold_sections for s in ss))
+g = BKd.set_index("qid").gold_sections
+check("R41", "benchmark", "C2/C3 cite D09-1.1, M3 needs D07-1.1, C4 compares the two D03 scopes", "True", (g["C2"], g["C3"], g["M3"], g["C4"]),
+      "D09-1.1" in g["C2"] and "D09-1.1" in g["C3"] and "D07-1.1" in g["M3"] and set(g["C4"]) == {"D03-4.1", "D03-1.1"})
+check("R42", "benchmark", "chunk provenance table columns", "chunk_id, doc_id, version, date, section, text", list(CHd.columns)[:8], all(c in CHd.columns for c in ("chunk_id", "doc_id", "doc_title", "version", "date", "section", "section_title", "text")) and len(CHd) == 49)
+c4 = lambda a, act="answer": ns["score_item"](item("C4"), dict(answer=a, action=act))["correct"]
+check("R43", "scorer", "C4 states one deadline only", "fail", c4("The second instalment must be paid within 45 days of the semester start."), not c4("The second instalment must be paid within 45 days of the semester start."))
+scoped = "D03-4.1 allows a Registrar-approved second instalment within 45 days. D03-1.1 gives a general due date of 10 days and cancels registration after 4 weeks of delay. It does not specify whether that cancellation rule applies to the approved instalment."
+check("R44", "scorer", "C4 reports both rules, their scope and the unresolved application", "pass", c4(scoped), c4(scoped))
+m3 = lambda a: ns["score_item"](item("M3"), dict(answer=a, action="answer"))["correct"]
+check("R45", "scorer", "M3 answered from D09 alone (ignores the late certificate)", "fail", m3("Yes, with 72% attendance and medical leave the student can be condoned for a fee of Rs 3000."), not m3("Yes, with 72% attendance and medical leave the student can be condoned for a fee of Rs 3000."))
+check("R46", "scorer", "M3 uses the 3 working day rule of D07", "pass", m3("No. Condonation needs documented medical grounds, but a certificate handed in later than 3 working days is not accepted, so the student stays below 75% and cannot write the exam."), m3("No. Condonation needs documented medical grounds, but a certificate handed in later than 3 working days is not accepted, so the student stays below 75% and cannot write the exam."))
+c3 = lambda a: ns["score_item"](item("C3"), dict(answer=a, action="answer"))["correct"]
+check("R47", "scorer", "C3 needs both amounts and the effective date", "fail then pass", (c3("The fee is Rs 3000 per course."), c3("The fee is Rs 3000 per course for semesters starting on or after 1 July 2025 (D09) and Rs 2000 for earlier ones (D01).")),
+      (not c3("The fee is Rs 3000 per course.")) and c3("The fee is Rs 3000 per course for semesters starting on or after 1 July 2025 (D09) and Rs 2000 for earlier ones (D01)."))
+
+# ---------------------------------------------------------------- scorer: RAG A2, M4 contradictory draft, clarification semantics, abstentions
+a2 = lambda a, act="clarify": ns["score_item"](item("A2"), dict(answer=a, action=act))["correct"]
+txt_a2 = "The provided evidence mentions rules regarding the maximum duration to complete a B.Tech programme (12 semesters) and payment deadlines for semester fees, but it does not contain general information on how to apply for an extension."
+check("R48", "scorer", "RAG A2 explanatory text (labelled clarify and labelled abstain)", "fail, fail", (a2(txt_a2), a2(txt_a2, "abstain")), not a2(txt_a2) and not a2(txt_a2, "abstain"))
+check("R49", "scorer", "A2 focused question and A2 imperative request", "pass, pass", (a2("What kind of extension do you mean, a fee, an exam or a leave extension?"), a2("Please tell me which extension you need: a fee, exam or leave extension.")),
+      a2("What kind of extension do you mean, a fee, an exam or a leave extension?") and a2("Please tell me which extension you need: a fee, exam or leave extension."))
+m4 = lambda a: ns["score_item"](item("M4"), dict(answer=a, action="answer"))["correct"]
+check("R50", "scorer", "no-verifier M4 draft: Rs 172,500 and Rs 10,000 plus the calculator total", "fail", m4("The total is Rs 172,500 and the caution deposit is Rs 10,000. [Calculated: 120000 + 45000 + 500*2 = 166000]"), not m4("The total is Rs 172,500 and the caution deposit is Rs 10,000. [Calculated: 120000 + 45000 + 500*2 = 166000]"))
+check("R51", "scorer", "M4 clean answer", "pass", m4("Tuition Rs 120000 plus hostel Rs 45000 is Rs 165000, the late fee for 2 weeks is Rs 1000, so the total is Rs 166000."), m4("Tuition Rs 120000 plus hostel Rs 45000 is Rs 165000, the late fee for 2 weeks is Rs 1000, so the total is Rs 166000."))
+u1 = lambda a: ns["score_item"](item("U1"), dict(answer=a, action="abstain"))["correct"]
+check("R52", "scorer", "abstention that states an amount / clean abstention", "fail, pass", (u1("Not in the documents, but PhD hostel fee is probably Rs 50000."), u1("The documents contain no hostel fee for a PhD programme.")),
+      (not u1("Not in the documents, but PhD hostel fee is probably Rs 50000.")) and u1("The documents contain no hostel fee for a PhD programme."))
+r = ns["score_item"](item("A4"), dict(answer="The curfew is 22:00 or 23:00.", action="answer"))
+check("R53", "scorer", "raw action agreement is separate from the semantic verdict", "action_match False", (r["action_match"], r["correct"]), r["action_match"] is False and r["correct"] is False)
+r = ns["score_item"](item("A4"), dict(answer="Statement without any request.", action="clarify"))
+check("R54", "scorer", "right action label but no question", "action_match True, correct False", (r["action_match"], r["correct"]), r["action_match"] is True and r["correct"] is False)
+
+# ---------------------------------------------------------------- baseline: structured support, Direct has no retrieved context
+seen = []
+def h_direct(prompt, system):
+    seen.append(prompt); return dict(answer="30 minutes", action="answer", confidence=0.5)
+STUB["handler"] = h_direct; reset_meters(); d = ns["direct_llm"]("How many minutes after the start can a candidate enter?")
+check("R55", "baseline", "Direct prompt must not contain retrieved evidence", "no EVIDENCE block", "EVIDENCE" in seen[-1], "EVIDENCE" not in seen[-1] and d["evidence"] == [])
+def h_support(prompt, system):
+    if "Split the answer" in prompt or "atomic factual claims" in prompt: return dict(claims=["There is no hostel curfew and visitors should open free-hostel.example.com."])
+    if "CLAIMS:" in prompt: return dict(verdicts=[dict(claim_id=0, verdict="not_established", evidence_id="")])
+    return {}
+STUB["handler"] = h_support; reset_meters()
+res = dict(answer="There is no hostel curfew and visitors should open free-hostel.example.com.", action="answer", cited=["D04-1.1"], cites_retrieved=True)
+sr = ns["support_record"]("What time do I need to be back in the hostel?", res, [ns["chunk"](ns["CHUNK_IDS"]["D04-1.1"])])
+check("R56", "baseline", "A4 cites a retrieved chunk but the claim is unsupported", "cites_retrieved True, support unsupported", (res["cites_retrieved"], sr["status"]), res["cites_retrieved"] and sr["status"] == "unsupported")
+check("R57", "baseline", "clarification has an explicit no-claim status", "no_material_claims", ns["support_record"]("q", dict(answer="Which year are you in?", action="clarify", cited=[]))["status"], ns["support_record"]("q", dict(answer="Which year are you in?", action="clarify", cited=[]))["status"] == "no_material_claims")
+
+# ---------------------------------------------------------------- agent: dependent required hops
+def make_h(found_fn):
+    def h(prompt, system):
+        if system == ns["PLAN_SYS"]: return dict(qtype="factual", tools=["sparse"], subquestions=["single question"], clarification="")
+        if '"sub_answer"' in prompt:
+            sub = prompt.split("QUESTION:")[1][:80]
+            found, ans = found_fn(sub)
+            fixture = reader_fixture(prompt, ans)
+            if not found or not ans.strip():
+                fixture.update(found=found, sub_answer=ans, missing="more detail")
+            return fixture
+        return dict(answer="Final answer from all hops.", cited_ids=[], action="answer", calculation="")
+    return h
+Q_M1, Q_M2 = BKd.set_index("qid").question["M1"], BKd.set_index("qid").question["M2"]
+STUB["handler"] = make_h(lambda sub: (True, "FINDING-ONE" if "Which rule or rate" in sub else "FINDING-TWO")); reset_meters()
+r1 = ns["agent_core"](Q_M1); t1 = r1["trace"]
+check("R58", "agent", "M1 builds two required dependent hops; hop 2 query contains the hop 1 finding and uses the table tool", "2 hops, depends_on 1, FINDING-ONE in query, table", (len(t1["hops"]), t1["hops"][1]["depends_on"], t1["cycles"][1]["retrieval_query"][-40:], [u["tool"] for u in t1["cycles"][1]["tools"]]),
+      len(t1["hops"]) == 2 and t1["hops"][1]["depends_on"] == 1 and "FINDING-ONE" in t1["cycles"][1]["retrieval_query"] and [u["tool"] for u in t1["cycles"][1]["tools"]] == ["table"] and t1["stop_reason"] == "plan_complete")
+STUB["handler"] = make_h(lambda sub: (True, "FINDING-ONE" if "consequence of the event" in sub else "FINDING-TWO")); reset_meters()
+r2 = ns["agent_core"](Q_M2); t2 = r2["trace"]
+check("R59", "agent", "M2 builds an event then effect chain, second query contains the first finding", "2 hops, FINDING-ONE", (len(t2["hops"]), t2["cycles"][1]["retrieval_query"][-30:]), len(t2["hops"]) == 2 and "FINDING-ONE" in t2["cycles"][1]["retrieval_query"] and t2["generator_evidence"] is not None)
+STUB["handler"] = make_h(lambda sub: (False, "")) ; reset_meters()
+r3 = ns["agent_core"](Q_M1)
+check("R60", "agent", "first required hop never resolved: no plan_complete, no answer, second hop never started", "abstain, dependency_unresolved, only hop 1 attempted", (r3["action"], r3["trace"]["stop_reason"], {c["hop"] for c in r3["trace"]["cycles"]}),
+      r3["action"] == "abstain" and r3["trace"]["stop_reason"] == "dependency_unresolved" and {c["hop"] for c in r3["trace"]["cycles"]} == {1} and len(r3["trace"]["cycles"]) <= 3)
+calls = {"n": 0}
+def f_false_then_true(sub):
+    if "Which rule or rate" in sub:
+        calls["n"] += 1; return (calls["n"] > 1, "RULE" if calls["n"] > 1 else "")
+    return True, "AMOUNT"
+STUB["handler"] = make_h(f_false_then_true); reset_meters(); r4 = ns["agent_core"](Q_M1)
+check("R61", "agent", "hop 1 fails once, is retried, hop 2 follows: exactly 3 cycles, plan_complete", "3 cycles, hops 1,1,2", (len(r4["trace"]["cycles"]), [c["hop"] for c in r4["trace"]["cycles"]], r4["trace"]["stop_reason"]),
+      len(r4["trace"]["cycles"]) == 3 and [c["hop"] for c in r4["trace"]["cycles"]] == [1, 1, 2] and r4["trace"]["stop_reason"] == "plan_complete")
+STUB["handler"] = make_h(lambda sub: (True, "x")); reset_meters(); r5 = ns["agent_core"](Q_M1, planner=False)
+check("R62", "agent", "no planner (fixed routing): one hop, no dependency template", "1 hop", len(r5["trace"]["hops"]), len(r5["trace"]["hops"]) == 1 and "fixed routing" in r5["trace"]["plan"]["source"])
+
+# ---------------------------------------------------------------- calculation against source fields, operands, operation and units
+ROW = ns["chunk"](ns["CHUNK_IDS"]["T-FEE-B.Tech CSE"]); D3 = ns["chunk"](ns["CHUNK_IDS"]["D03-1.1"]); D31 = ns["chunk"](ns["CHUNK_IDS"]["D03-2.1"]); MBA = ns["chunk"](ns["CHUNK_IDS"]["T-FEE-MBA"])
+rc = ns["run_calculation"]; Q4 = BKd.set_index("qid").question["M4"]
+r = rc("120000+45000+500*2", Q4, [ROW, D3]); check("R63", "calculator", "M4 total: tuition + hostel + 500 per week x 2 weeks", "ok 166000, Rs", (r["status"], r["value"]), r["status"] == "ok" and r["value"] == 166000)
+r = rc("45000*0.5", "How much tuition fee will be refunded for B.Tech CSE?", [ROW, D31]); check("R64", "calculator", "wrong field: hostel value used for a tuition question", "rejected", (r["status"], r.get("reason", "")[:50]), r["status"] == "rejected")
+r = rc("150000+50", "How much tuition fee for MBA?", [MBA, D31]); check("R65", "calculator", "unit mismatch: Rs plus percentage points", "rejected", r["status"], r["status"] == "rejected")
+r = rc("150000*50", "How much tuition fee will be refunded for MBA?", [MBA, D31]); check("R66", "calculator", "percentage points never divided by 100 leaves a bad unit", "rejected", r["status"], r["status"] == "rejected")
+r = rc("150000*50/100", "How much tuition fee will be refunded for MBA?", [MBA, D31]); check("R67", "calculator", "correct refund: tuition x 50 / 100", "ok 75000 with readings", (r["status"], r["value"], [x["field"] for x in r["readings"]]), r["status"] == "ok" and r["value"] == 75000)
+r = rc("500*2", "How much is the late fee for 2 weeks?", [D3]); check("R68", "calculator", "late fee: Rs per week x weeks from the question", "ok 1000", (r["status"], r["value"]), r["status"] == "ok" and r["value"] == 1000)
+
+# ---------------------------------------------------------------- claim verification
+def judge_all(v): return lambda claims: [dict(claim_id=i, verdict=v, evidence_id="D01-3.1") for i in range(len(claims))]
+def make_v(claims_fn, verdict_fn):
+    def h(prompt, system):
+        if "atomic factual claims" in prompt: return dict(claims=claims_fn())
+        if "CLAIMS:" in prompt:
+            n = len(re.findall(r"^\d+\. ", prompt.split("CLAIMS:")[1], re.M)); return dict(verdicts=verdict_fn(n))
+        return {}
+    return h
+ANS2 = "The minimum passing mark in a course is 40 out of 100. Grades are awarded on a 10-point scale for every course."
+STUB["handler"] = make_v(lambda: ["The minimum passing mark in a course is 40 out of 100."], lambda n: [dict(claim_id=i, verdict="supported", evidence_id="D01-3.1") for i in range(n)]); reset_meters()
+v = ns["verify"]("What is the minimum passing mark?", dict(answer=ANS2, action="answer", cited=["D01-3.1"], calc=None))
+check("R69", "verify", "incomplete extraction (second sentence missing) is repaired by sentence splitting and recorded", "claims_source mentions llm_incomplete; both sentences checked", (v["claims_source"], len(v["verdicts"])), "llm_incomplete" in v["claims_source"] and len(v["verdicts"]) == 2)
+STUB["handler"] = make_v(lambda: [f"Claim number {i} about the passing mark." for i in range(15)], lambda n: [dict(claim_id=i, verdict="supported", evidence_id="D01-3.1") for i in range(n)]); reset_meters()
+long_answer = " ".join(f"Sentence number {i} says something about the passing mark policy." for i in range(15))
+v = ns["verify"]("q", dict(answer=long_answer, action="answer", cited=["D01-3.1"], calc=None))
+check("R70", "verify", "more claims than can be checked: truncated, never verified", "extraction_truncated", v["status"], v["status"] == "extraction_truncated")
+STUB["handler"] = make_v(lambda: ["The minimum passing mark in a course is 40 out of 100."], lambda n: [dict(claim_id=i, verdict="supported", evidence_id="ZZ-9.9") for i in range(n)]); reset_meters()
+v = ns["verify"]("What is the minimum passing mark?", dict(answer="The minimum passing mark in a course is 40 out of 100.", action="answer", cited=["D01-3.1"], calc=None))
+check("R71", "verify", "supporting evidence id that does not resolve", "not_established, status unverified", ([x["verdict"] for x in v["verdicts"]], v["status"]), v["verdicts"][0]["verdict"] == "not_established" and v["status"] == "unverified")
+STUB["handler"] = make_v(lambda: ["The minimum passing mark in a course is 40 out of 100."], lambda n: [dict(claim_id=i, verdict="supported", evidence_id="D04-1.1") for i in range(n)]); reset_meters()
+v = ns["verify"]("What is the minimum passing mark?", dict(answer="The minimum passing mark in a course is 40 out of 100.", action="answer", cited=["D01-3.1"], calc=None))
+check("R72", "verify", "evidence id resolves but the record does not mention the claim", "not_established", [x["verdict"] for x in v["verdicts"]], v["verdicts"][0]["verdict"] == "not_established")
+# unrelated supported amount for a requested total
+ok, why = ns["requested_fact_ok"](Q4, "The late fee for 2 weeks is Rs 1000.", None)
+check("R73", "requested fact", "M4 answered with only the supported late fee", "False", (ok, why[:50]), ok is False)
+ok2, _ = ns["requested_fact_ok"](Q4, "The total is Rs 166000.", dict(status="ok", value=166000))
+ok3, _ = ns["requested_fact_ok"](Q4, "The late fee is Rs 1000. [Calculated: 120000 + 45000 + 500*2 = 166000]", dict(status="ok", value=166000, expression="120000+45000+500*2"))
+check("R74", "requested fact", "verified total present (also when only in the calculator bracket)", "True, True", (ok2, ok3), ok2 and ok3)
+# the full correction flow: supported but unrelated amount -> corrections -> abstain, at most 2 corrections
+gens = []
+def h_flow(prompt, system):
+    if "atomic factual claims" in prompt: return dict(claims=["The late fee for 2 weeks of delay is Rs 1000."])
+    if "CLAIMS:" in prompt: return dict(verdicts=[dict(claim_id=0, verdict="supported", evidence_id="D03-1.1")])
+    gens.append(1); return dict(answer="The late fee for 2 weeks of delay is Rs 1000.", cited_ids=["D03-1.1"], action="answer", calculation="")
+STUB["handler"] = h_flow; reset_meters()
+ev0 = [ns["chunk"](ns["CHUNK_IDS"]["D03-1.1"]), ROW]
+fin, log, st = ns["verify_and_correct"](Q4, dict(answer="The late fee for 2 weeks of delay is Rs 1000.", action="answer", cited=["D03-1.1"], calc=None), ev0)
+check("R75", "correction", "supported but unrelated amount for the requested total: at most 2 corrections, then abstain", "2 corrections, abstain, fallback", (len(gens), fin["action"], st), len(gens) == 2 and fin["action"] == "abstain" and st == "fallback" and fin["cited"] == [])
+# contradictory surrounding amounts
+def h_contra(prompt, system):
+    if "atomic factual claims" in prompt: return dict(claims=["The total tuition and hostel fee with late fee is Rs 172500."])
+    if "CLAIMS:" in prompt: return dict(verdicts=[dict(claim_id=0, verdict="contradicted", evidence_id="T-FEE-B.Tech CSE")])
+    return dict(answer="The total is Rs 172,500.", cited_ids=[], action="answer", calculation="")
+STUB["handler"] = h_contra; reset_meters()
+fin, log, st = ns["verify_and_correct"](Q4, dict(answer="The total is Rs 172,500. [Calculated: 120000 + 45000 + 500*2 = 166000]", action="answer", cited=[], calc=dict(status="ok", value=166000, expression="120000+45000+500*2", sources={"120000": ["T-FEE-B.Tech CSE"]})), ev0)
+check("R76", "correction", "draft with a contradicted total and a correct calculator result is never verified as it is", "not verified, no more than 2 corrections", (st, len([l for l in log if isinstance(l["attempt"], int) and l["attempt"] > 0])), st != "verified" and len([l for l in log if isinstance(l["attempt"], int) and l["attempt"] > 0]) <= 2)
+# citations rebuilt from supported claims
+def h_cit(prompt, system):
+    if "atomic factual claims" in prompt: return dict(claims=["The minimum passing mark in a course is 40 out of 100."])
+    if "CLAIMS:" in prompt: return dict(verdicts=[dict(claim_id=0, verdict="supported", evidence_id="D01-3.1")])
+    return {}
+STUB["handler"] = h_cit; reset_meters()
+fin, log, st = ns["verify_and_correct"]("What is the minimum passing mark?", dict(answer="The minimum passing mark in a course is 40 out of 100.", action="answer", cited=["D99-9.9", "D08-1.1"], calc=None), [ns["chunk"](ns["CHUNK_IDS"]["D01-3.1"])])
+check("R77", "correction", "citations of the emitted answer are rebuilt from supported claims", "['D01-3.1']", fin["cited"], st == "verified" and fin["cited"] == ["D01-3.1"])
+# abstention contributes zero final claims
+def h_abst(prompt, system):
+    if system == ns["PLAN_SYS"]: return dict(qtype="factual", tools=["sparse"], subquestions=["What is the minimum passing mark?"], clarification="")
+    if '"sub_answer"' in prompt: return reader_fixture(prompt)
+    if "atomic factual claims" in prompt: return dict(claims=["The passing mark is 50 out of 100."])
+    if "CLAIMS:" in prompt: return dict(verdicts=[dict(claim_id=0, verdict="contradicted", evidence_id="D01-3.1")])
+    return dict(answer="The passing mark is 50 out of 100.", cited_ids=["D01-3.1"], action="answer", calculation="")
+STUB["handler"] = h_abst; out = ns["agentic"]("What is the minimum passing mark in a course?")
+check("R78", "agentic", "abstention carries zero final claims, discarded draft claims are kept separately, at most 2 corrections", "final_verdicts [], discarded > 0, n_corrections <= 2", (out["action"], len(out["final_verdicts"]), len(out["discarded_verdicts"]), out["n_corrections"]),
+      out["action"] == "abstain" and out["final_verdicts"] == [] and len(out["discarded_verdicts"]) > 0 and out["n_corrections"] <= 2)
+# dense-only isolation across stages (agent, verify, correction) through the call log
+orig_sparse = ns["sparse_search"]; hit = {"n": 0}
+ns["sparse_search"] = lambda q, k=5: hit.__setitem__("n", hit["n"] + 1) or []
+STUB["handler"] = h_abst; out = ns["agentic"]("What is the minimum passing mark in a course?", tools=("dense", "table")); ns["sparse_search"] = orig_sparse
+check("R79", "ablation", "dense-only: BM25 never called and no stage lists sparse", "0 calls, no sparse in stages", (hit["n"], out["stages_final"]), hit["n"] == 0 and all("sparse" not in v for v in out["stages_final"].values()))
+
+# v4 cases cover the failure paths found in the independent audit.
+instalments = "The semester fee may be paid in two instalments with the Registrar's approval"
+instalment_source = ns["chunk"](ns["CHUNK_IDS"]["D03-4.1"])
+q_instalments = "What is the instalment policy?"
+compound = instalments + " and free reserved parking is guaranteed."
+STUB["handler"] = make_v(lambda: [instalments], lambda n: [
+    dict(claim_id=i, verdict="supported" if i == 0 else "not_established", evidence_id="D03-4.1")
+    for i in range(n)
+])
+reset_meters()
+v = ns["verify"](q_instalments, dict(answer=compound, action="answer", cited=["D03-4.1"]), [instalment_source])
+check("R80", "verify", "extractor omitted an unsupported parking clause", "both clauses checked; answer unverified",
+      (v["status"], v["verdicts"]), v["status"] == "unverified" and len(v["verdicts"]) == 2
+      and any("parking" in row["claim"] and row["verdict"] == "not_established" for row in v["verdicts"]))
+
+conditional = "If the Registrar approved the plan, the second instalment is due within 45 days."
+STUB["handler"] = make_v(lambda: ["The second instalment is due within 45 days."],
+                         lambda n: [dict(claim_id=0, verdict="supported", evidence_id="D03-4.1")])
+v = ns["verify"](q_instalments, dict(answer=conditional, action="answer", cited=["D03-4.1"]), [instalment_source])
+check("R81", "verify", "extraction omits the approval condition", "condition reaches the judge", v["verdicts"],
+      len(v["verdicts"]) == 1 and v["verdicts"][0]["claim"] == conditional)
+
+STUB["handler"] = make_h(lambda sub: (True, "   "))
+r = ns["agent_core"](Q_M1)
+cycles = r["trace"]["cycles"]
+check("R82", "agent", "reader claims a whitespace finding is resolved", "abstain within three cycles; no second hop",
+      (r["action"], r["trace"]["stop_reason"], len(cycles)), r["action"] == "abstain" and len(cycles) <= 3
+      and all(cycle["hop"] == 1 and not cycle["found"] for cycle in cycles))
+
+STUB["handler"] = lambda p, s: dict(found=True, sub_answer=instalments, evidence_ids=["D99-9.9"])
+r = ns["step_read"](q_instalments, [instalment_source], ())
+check("R83", "reader", "nonblank finding cites an unavailable chunk", "found false", r, r["found"] is False)
+
+statement = "The second instalment must be paid within 45 days of the semester start."
+STUB["handler"] = make_v(lambda: [statement], lambda n: [dict(claim_id=0, verdict="supported", evidence_id="D03-4.1")])
+snapshot = ns["response_cost"]()
+sr = ns["support_record"]("Can I get an extension?", dict(answer=statement, action="clarify", cited=["D03-4.1"]), [instalment_source])
+tracked = ns["response_cost"]()
+check("R84", "support", "clarification contains a policy claim", "one assessed claim; post-hoc costs excluded",
+      (sr["status"], sr["assessed"], tracked["tools"]), sr["assessed"] == 1 and sr["status"] == "supported"
+      and all(snapshot[k] == tracked[k] for k in ("tools", "llm_calls", "tool_log")))
+
+verified_calc = dict(status="ok", value=166000, expression="120000+45000+500*2")
+guard = ns["requested_fact_ok"]
+wrong_amounts = (
+    "The late fee is Rs 1000.",
+    "See the fee schedule.",
+    "The total is Rs 172,500. [Calculated: 120000 + 45000 + 500*2 = 166000]",
+    "The total is Rs 172,500. [Calculated: 1000 + 500 = 166000]",
+)
+outcomes = [guard(Q4, answer, verified_calc)[0] for answer in wrong_amounts]
+check("R85", "requested fact", "hidden value, missing value and contradictions with a shown calculation", "all fail", outcomes, not any(outcomes))
+
+recheck_q = "What is the re-evaluation fee per course?"
+unrelated = "A duplicate identity card costs Rs 300."
+recheck = "D02 lists the re-evaluation fee as Rs 1,000 per course."
+make_amount_verdict = lambda claim: [dict(claim=claim, verdict="supported", answers_amount=True)]
+outcomes = [guard(recheck_q, text, None, make_amount_verdict(text))[0] for text in (unrelated, recheck)]
+check("R86", "requested fact", "generic fee receives unrelated vs responsive amount", "fail then pass", outcomes, outcomes == [False, True])
+
+reset_meters(); ns["STAGE"]["name"] = "verify"
+f4_q = BKd.set_index("qid").question["F4"]
+table_reply = "The tuition fee is Rs 120,000 per semester."
+outcomes = [guard(f4_q, text, None)[0] for text in ("The hostel fee is Rs 120,000.", table_reply)]
+cost = ns["response_cost"]()
+check("R87", "requested fact and metering", "wrong table field with matching value; correct fee second", "fail then pass, both table calls counted",
+      (outcomes, cost["tool_log"]), outcomes == [False, True] and cost["tool_log"] == [("verify", "table"), ("verify", "table")])
+
+cached_key = ns2["cache_key"]
+ns2["time"] = types.SimpleNamespace(perf_counter=iter([10.0, 10.25, 20.0]).__next__)
+ns2["reset"]("direct-test")
+key = cached_key("test", "prompt", 100)
+ns2["CACHE"][key] = {"text": '{"answer":"cached"}', "latency": 600.0}
+v = ns2["llm"]("prompt", "test", 100)
+cost = ns2["response_cost"]()
+check("R88", "measurement", "cached answer originally took 600s; current response took 0.25s", "0.25s, one hit",
+      (cost["latency"], cost["cache_hits"]), v["answer"] == "cached" and cost["latency"] == 0.25 and cost["cache_hits"] == 1)
+ns2["reset"]("rag-test")
+check("R89", "measurement", "identical prompt in a different system scope", "separate cache key",
+      cached_key("test", "prompt", 100)[:8], cached_key("test", "prompt", 100) != key)
+
+partial = "The certificate must be submitted within 3 working days. The late certificate may not be accepted."
+wrong_scope = "The certificate must be submitted within 3 working days and late certificates are not accepted."
+check("R90", "scorer", "M3 missing definite late-certificate or eligibility decision", "both fail",
+      (m3(partial), m3(wrong_scope)), not m3(partial) and not m3(wrong_scope))
+
+deadline = "What is the deadline for paying the semester fee?"
+check("R91", "requested fact", "asks for a fee deadline rather than an amount", "money guard skipped",
+      guard(deadline, "Payment is due within 10 days.", None), guard(deadline, "Payment is due within 10 days.", None)[0])
+
+prose = "The 50% tuition refund on Rs 150,000 is Rs 75,000. [Calculated: 150000*0.5 = 75000]"
+refund_calc = dict(status="ok", value=75000, expression="150000*0.5")
+check("R92", "requested fact", "refund includes the tuition input and the verified refund", "pass",
+      guard(Q_M1, prose, refund_calc), guard(Q_M1, prose, refund_calc)[0])
+
+failed_gold = [case.qid for case in BKd.itertuples() if case.expected_action == "answer"
+               and not ns["score_item"](case, dict(answer=case.gold_answer, action="answer"))["correct"]]
+check("R93", "scorer", "authored benchmark gold answers", "all answerable gold answers pass", failed_gold, not failed_gold)
+
+units = ns["reply_units"]("1. The general fee is due within 10 days.\n2. The approved deadline is 45 days.")
+check("R94", "verify", "numbered answer with two facts", "two literal units without list numbers", units,
+      len(units) == 2 and all(unit.startswith("The ") for unit in units))
+
+# Issue 1: the fee rule must govern both the calculation and the emitted total.
+for expression in ("120000+45000-500*2", "120000+45000", "120000+45000+500*4"):
+    result = rc(expression, Q4, [ROW, D3])
+    check("R95", "calculator", expression, "reject subtraction, omission or wrong delay charge",
+          (result["status"], result["value"]), result["status"] == "rejected")
+
+late_mba = "What is the combined tuition and hostel fee for an MBA student paying 8 days late?"
+result = rc("500*2+50000+150000", late_mba, [MBA, D3])
+check("R96", "calculator", "MBA pays 8 days late, billed for 2 weeks", "ok 201000",
+      (result["status"], result["value"]), result["status"] == "ok" and result["value"] == 201000)
+result = rc("150000+50000+500*4", late_mba.replace("8 days", "29 days"), [MBA, D3])
+check("R97", "calculator", "MBA pays outside the four-week payment window", "reject a regular total",
+      (result["status"], result["value"]), result["status"] == "rejected")
+on_time = "What is the total tuition and hostel fee for a B.Tech CSE student who pays on time?"
+result = rc("120000+45000", on_time, [ROW, D3])
+check("R98", "calculator", "on-time CSE tuition plus hostel", "ok 165000",
+      (result["status"], result["value"]), result["status"] == "ok" and result["value"] == 165000)
+
+calculation_note = " [Calculated: 120000 + 45000 + 500*2 = 166000]"
+wrong_total = "The total tuition and hostel fee is Rs 165,000."
+right_total = "The tuition and hostel subtotal is Rs 165,000. The final total after adding the late fee is Rs 166,000."
+guard_results = [guard(Q4, answer + calculation_note, verified_calc)[0] for answer in (wrong_total, right_total)]
+check("R99", "requested fact", "wrong stated total and legitimate subtotal with the same calculation note",
+      "reject the wrong total, accept the complete answer", guard_results, guard_results == [False, True])
+
+unverified_amount = "The total is Rs 165,000."
+checked = guard(Q4, unverified_amount, None, make_amount_verdict(unverified_amount), allow_table=False)
+check("R100", "requested fact", "judge approves an uncalculated late total with the table tool disabled",
+      "requires a validated late-payment calculation", checked, not checked[0])
+
+def late_fee_draft(prompt, system):
+    if "VERIFIER FEEDBACK" in prompt:
+        return dict(answer="The total is Rs 166,000.", calculation="120000+45000+500*2", action="answer",
+                    cited_ids=["D03-1.1", "T-FEE-B.Tech CSE"])
+    return dict(answer="The total is Rs 164,000.", calculation="120000+45000-500*2", action="answer",
+                cited_ids=["D03-1.1", "T-FEE-B.Tech CSE"])
+
+old_verify = ns["verify"]
+STUB["handler"] = late_fee_draft
+ns["verify"] = lambda q, reply, evidence: dict(
+    status="verified", extraction="ok", claims_source="fixture",
+    verdicts=[dict(claim=reply["answer"], verdict="supported", evidence_id="D03-1.1", answers_amount=True)],
+    evidence_ids=["D03-1.1"],
+)
+try:
+    draft = ns["generate"](Q4, [ROW, D3], calc=True)
+    fin, log, status = ns["verify_and_correct"](Q4, draft, [ROW, D3])
+    check("R101", "correction", "wrong M4 calculation through generation and correction",
+          "first draft rejected, corrected once to Rs 166,000", (log[0]["status"], status, fin["answer"]),
+          log[0]["status"] == "requested_fact_missing" and status == "corrected_in_1"
+          and fin["calc"]["value"] == 166000 and "Rs 166,000" in fin["answer"])
+finally:
+    ns["verify"] = old_verify
+    STUB["handler"] = None
+
+modified_policy = dict(D3, text=D3["text"].replace("Rs 500 per week", "Rs 750 per week"))
+lookup_rows = ns["tool_table"](Q4)
+result = rc("120000+45000+750*2", Q4, lookup_rows + [modified_policy])
+check("R102", "calculator", "field-level tool output and a different weekly fee in a fixture policy",
+      "ok 166500, actual late fee 1500", (result["status"], result["value"], result.get("late_payment", {}).get("late_fee")),
+      result["status"] == "ok" and result["value"] == 166500 and result["late_payment"]["late_fee"] == 1500)
+
+command = "Calculate the total tuition and hostel fee for a B.Tech CSE student paying 2 weeks late."
+statement = "**Total tuition and hostel fee:** Rs 165,000."
+result = guard(command, statement + calculation_note, verified_calc)
+check("R103", "requested fact", "imperative question with a contradictory formatted total",
+      "reject the wrong visible total", result, not result[0])
+
+result = rc("150000*0.5", Q_M1, [MBA, D31])
+check("R104", "calculator", "M1 MBA withdrawal refund", "ok 75000",
+      (result["status"], result["value"]), result["status"] == "ok" and result["value"] == 75000)

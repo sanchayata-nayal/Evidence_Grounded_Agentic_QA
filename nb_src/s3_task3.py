@@ -1,0 +1,395 @@
+CELLS = []
+def md(s): CELLS.append(("md", s))
+def lib(s): CELLS.append(("lib", s))
+def run(s): CELLS.append(("run", s))
+def obs(s): CELLS.append(("obs", s))
+
+md(r'''# Task 3: Agentic planning, tool selection and bounded multi-step reasoning
+
+**Aim.** A decision layer that classifies the query, picks tools (sparse search, dense search, a structured table lookup, and a calculator), splits multi-hop questions into dependent sub-questions, loops at most three times, and asks or abstains instead of guessing. Every decision is written to a trace.
+
+**Control flow.**
+```
+PLAN       planner (LLM) -> qtype, tools, <=3 sub-questions, optional clarification
+           slot rules can ask for a missing detail before any retrieval
+           dependency template: a question that needs a rule AND a table amount, or an event AND its effect on a status,
+           is split into two REQUIRED hops (chosen from the structure of the question, not from its id)
+hops = [required hop 1, required hop 2 (depends on hop 1), ...]          at most 3 cycles in total (2 if "unanswerable")
+for cycle in 1..3:
+    hop i = first hop that is not resolved yet                          a hop starts only when the hop it depends on is resolved
+    query = sub-question + the finding of hop i-1 (+ what is still missing after a failed attempt)
+    RETRIEVE run the hop's tools; after a failed attempt also try the retriever not used yet
+    MERGE    evidence of every hop is merged round robin, so a crowded early hop cannot push out later hops
+    READ     reader answers the sub-question from this hop's evidence -> found / not found
+    if found: i = i + 1;  stop when every required hop is resolved   (stop reason plan_complete)
+if a required hop is unresolved after the cycle cap -> ABSTAIN (dependency_unresolved), no answer is generated
+SYNTHESISE final answer from the merged evidence; amounts come from the calculator tool after a source, field and unit check -> draft
+```
+**Why this is more than a longer RAG prompt.** The agent changes its retrieval query using what it already found (hop 2 includes the result of hop 1), it can stop before retrieving anything to ask for a missing detail, it retries with another retriever when nothing is found, it reads exact values from a table, and it computes amounts with a tool instead of leaving arithmetic to the generator.
+
+**Required hops.** Every planned hop is required. The old behaviour (answer anyway when only the last hop was found) is gone: an answer is generated only after every required hop has evidence, and a first hop that stays unresolved blocks the second hop. If a required input is missing from the question the agent asks for it (slot rules, planner, or the reader's after-evidence check for single-hop questions).
+
+**Tool contract.** Each tool takes a text query and returns evidence records `{chunk_id, doc_id, text, score}`. The table tool also returns a `status` (`ok`, `not_found`, `ambiguous_programme`, `no_programme_named`, `field_not_specified`) and uses the real row ids of the table chunks (for example `T-FEE-MBA`), so the verifier can resolve every citation. **Routing.** `table` is added by a rule when the question asks for an amount, credits or duration. `sparse` suits exact terms and numbers, `dense` suits paraphrase. **Slot rules** are four hand written checks (hostel curfew needs a year of study, "penalty" needs a violation or policy, "credits" needs a programme, "deadline" needs what it is for). They exist because the planner LLM missed these cases, and they are a limitation: a rule list does not generalise to new topics.''')
+
+lib(r'''ALIASES = {"B.Tech CSE": [r"\bcse\b", r"computer science"], "B.Tech ECE": [r"\bece\b", r"electronics"], "B.Tech Mechanical": [r"mechanical", r"\bmech\b"], "M.Tech": [r"m\.?\s?tech"], "MBA": [r"\bmba\b"]}
+UNKNOWN_PROG = r"ph\.?d|\bmca\b|\bbba\b|b\.?sc\b|m\.?sc\b|\bllb\b|\bdiploma\b|civil|chemical|biotech\w*|\bmbbs\b|architecture|b\.?arch\b"
+COLMAP = [("fee", "tuition_per_semester_inr", r"tuition"), ("fee", "hostel_fee_per_semester_inr", r"hostel"), ("fee", "mess_per_month_inr", r"\bmess"), ("fee", "caution_deposit_inr", r"caution|deposit"),
+          ("cred", "total_credits", r"credit"), ("cred", "max_duration_semesters", r"\b(maximum|max|longest|at most)\b"), ("cred", "duration_semesters", r"duration|semesters|how long")]
+TABLE_TRIGGER = (r"tuition|hostel|\bmess|caution|deposit|credit|semesters|duration", r"fee|cost|pay|charge|how much|total|credit|duration|semesters|refund")
+TABLES = {"fee": ("T-FEE", fee), "cred": ("T-CRED", cred)}
+
+def resolve_programmes(q):
+    ql = q.lower(); known = [p for p, pats in ALIASES.items() if any(re.search(x, ql) for x in pats)]
+    unknown = sorted(set(re.findall(UNKNOWN_PROG, ql))); generic_btech = bool(re.search(r"\bb\.?\s?tech\b", ql)) and not any(p.startswith("B.Tech") for p in known)
+    return known, unknown, generic_btech
+
+def _rec(tab, prog, col, val, status="ok"):
+    pre, df = TABLES[tab]
+    return dict(chunk_id=f"{pre}-{prog}", doc_id=pre, version="table", date="n/a", score=1.0, field=col, status=status, text=f"{pre} row {prog}: {col} = {val}")
+def _marker(status, text): return dict(chunk_id=f"T-LOOKUP-{status.upper()}", doc_id="T-LOOKUP", version="table", date="n/a", score=1.0, field="", status=status, text=text)
+
+def tool_table(q):
+    """Structured lookup over fee_schedule.csv / programme_credits.csv. Returns row-level records with a status for every special case."""
+    ql = q.lower(); known, unknown, generic = resolve_programmes(q); cols = [(t, c) for t, c, pat in COLMAP if re.search(pat, ql)]
+    if ("cred", "max_duration_semesters") in cols: cols = [x for x in cols if x != ("cred", "duration_semesters")]
+    out, status_note = [], "ok"
+    if not cols:
+        cols = [("fee", c) for c in ("tuition_per_semester_inr", "hostel_fee_per_semester_inr", "mess_per_month_inr", "caution_deposit_inr")]; status_note = "field_not_specified"
+    if unknown and not known:
+        return [_marker("not_found", f"NOT_FOUND: programme {unknown} is not in the tables. Available programmes: {', '.join(fee.programme)}.")]
+    progs = known
+    if not progs:
+        progs = [p for p in fee.programme if p.startswith("B.Tech")] if generic else list(fee.programme)
+        out.append(_marker("ambiguous_programme" if generic else "no_programme_named",
+                   "AMBIGUOUS_PROGRAMME: B.Tech has several branches with different values, the question does not name one." if generic else "NO_PROGRAMME_NAMED: values differ by programme and the question names none."))
+    for t, c in cols:
+        pre, df = TABLES[t]
+        for p in progs:
+            row = df[df.programme == p]
+            if len(row): out.append(_rec(t, p, c, row.iloc[0][c]))
+    if status_note == "field_not_specified": out.append(_marker("field_not_specified", "FIELD_NOT_SPECIFIED: no fee field named, all fee fields of the matched rows are listed."))
+    if unknown and known: out.append(_marker("not_found", f"NOT_FOUND: programme {unknown} is not in the tables (the other named programmes were found)."))
+    return out
+
+def tool_sparse(q, k=4): return [dict(chunk(i), score=s, field="", status="ok") for i, s in sparse_search(q, k)]
+def tool_dense(q, k=4): return [dict(chunk(i), score=s, field="", status="ok") for i, s in dense_search(q, k)]
+TOOLS = {"sparse": tool_sparse, "dense": tool_dense, "table": tool_table}
+def merge_round_robin(lists, limit=10):
+    out, seen = [], set()
+    for rank in range(max((len(l) for l in lists), default=0)):
+        for l in lists:
+            if rank < len(l) and ekey(l[rank]) not in seen: seen.add(ekey(l[rank])); out.append(l[rank])
+            if len(out) >= limit: return out
+    return out
+
+def run_tool(name, q, flags):
+    try: res = call_tool(name, TOOLS[name], q)
+    except Exception as e: DIAG.append(f"tool {name} failed: {e}"); res = []
+    for c in res:
+        c["text"], f = sanitise(c["text"]); flags += [(c["chunk_id"], x) for x in f]
+    return res
+
+SLOT_RULES = [
+ (r"\b(back|return)\b.*\bhostel|hostel curfew|\bcurfew\b", r"first[- ]year|second|third|fourth|\b[1-4](st|nd|rd|th)\b|\byear\b|\bUG\b|undergrad", "Which year of study are you in?"),
+ (r"\b(penalty|penalties|punishment)\b", r"offen|misconduct|plagiar|cheat|late fee|library|exam|attendance|hostel|damage|malpractice|integrity|overdue|fine for", "Which violation or policy do you mean (for example academic integrity, a late fee, hostel damage)?"),
+ (r"\bhow many credits\b|\bcredits? (do|are|is|required|needed)\b", r"b\.?\s?tech|m\.?\s?tech|mba|\bcse\b|\bece\b|mech|programme|program|ph\.?d|civil|mca|bba", "Which programme are you asking about?"),
+ (r"\bdeadline\b|\bdue date\b", r"fee|exam|re-?evaluation|make-?up|leave|scholarship|application|instalment|semester|result", "Which deadline do you mean (fee payment, re-evaluation, make-up exam, leave application, ...)?"),
+]
+RULE_WORDS = r"refund|withdraw|late|penalt|waiver|waive|discount|percent|%|instalment"
+STATUS_WORDS = r"scholar|hosteller|probation|merit"
+EVENT_WORDS = r"guilty|offen[cs]e|misconduct|plagiaris|malpractice|backlog|violation|caught"
+def chain_template(q):
+    """Two dependent REQUIRED hops chosen from the structure of the question (a rule plus a table amount, or an event plus its effect on a status). Not keyed to question ids."""
+    ql = q.lower()
+    if re.search(TABLE_TRIGGER[0], ql) and re.search(RULE_WORDS, ql) and re.search(r"how much|total|amount|refund", ql):
+        return [dict(sub=f"Which rule or rate applies to this situation? {q}", tools=["sparse", "dense"]), dict(sub=f"Which programme amount from the fee or credit table is needed? {q}", tools=["table"])]
+    if re.search(STATUS_WORDS, ql) and re.search(EVENT_WORDS, ql):
+        return [dict(sub=f"What is the consequence of the event itself under the rules? {q}", tools=["sparse", "dense"]), dict(sub=f"How does that consequence affect the person's status or benefit? {q}", tools=["sparse", "dense"])]
+    return None
+
+def slot_check(q):
+    for trig, present, ask in SLOT_RULES:
+        if re.search(trig, q, re.I) and not re.search(present, q, re.I): return ask
+    return ""
+
+PLAN_SYS = ("You are the planner of a question answering agent for NIT university regulations (exams, attendance, fees, refunds, hostel, scholarships, integrity, leave, probation, library). "
+ "Return JSON: {\"qtype\": \"factual\"|\"multihop\"|\"ambiguous\"|\"unanswerable\", \"tools\": subset of [\"sparse\",\"dense\",\"table\"], \"subquestions\": [1-3 short sub-questions in dependency order], \"clarification\": string}. "
+ "ambiguous = the question lacks information needed to choose ONE answer, e.g. which fee, which programme, which year of study, which kind of extension, which deadline, or any user attribute that the rules depend on but the question does not state: set qtype to ambiguous, put one clarifying question in clarification and no subquestions. For all other qtypes clarification must be an empty string. "
+ "multihop = needs facts from at least two documents, or a rule (percentage, rate, penalty) plus an amount from the fee/credit table that must be combined into a final number; give 2-3 sub-questions where later ones depend on earlier answers and every sub-question can be answered from the documents. "
+ "unanswerable = clearly not about NIT academic rules, fees, hostel or library (general knowledge, people, placements). factual = one rule lookup (one sub-question). "
+ "'table' gives programme fee and credit numbers; 'sparse' is best for exact terms and numbers; 'dense' for paraphrased wording.")
+def plan_query(q):
+    p = llm(f"QUERY: {q}", PLAN_SYS, 250); src = "planner"
+    if not p: src = "planner_failed_default_plan"
+    qt = p.get("qtype") if p.get("qtype") in ("factual", "multihop", "ambiguous", "unanswerable") else "factual"
+    return dict(qtype=qt, tools=[t for t in as_list(p.get("tools")) if t in TOOLS], subquestions=as_list(p.get("subquestions"))[:3] or [q], clarification=as_str(p.get("clarification")), source=src)
+
+STEP_SYS = SYS + " Answer only the sub-question."
+def step_read(subq, evid, prior):
+    pr = build_prompt(subq, evid, ("EARLIER FINDINGS: " + " | ".join(prior) + "\n") if prior else "").replace(FMT, "")
+    r = llm(pr + 'Return JSON: {"sub_answer": string, "found": true|false, "evidence_ids": [string], "missing": string, "needs_clarification": true|false, "clarification": string}. '
+            'When found is true, give a nonempty finding supported by the named evidence IDs. Copy enough of the specific evidence wording (or its value) to identify the finding. Cite the evidence for any request for clarification. '
+            'Set needs_clarification to true ONLY if the evidence gives different answers for different kinds of students or cases (for example by year of study or by programme) and the question does not say which one applies; never ask about older rules that a newer document supersedes. Otherwise false.', STEP_SYS, 300)
+    answer = r["sub_answer"].strip() if isinstance(r.get("sub_answer"), str) else ""
+    claimed_ids = set(as_list(r.get("evidence_ids")))
+    cited = [c for c in evid if c["chunk_id"] in claimed_ids and c.get("status", "ok") == "ok" and c["text"].strip()]
+    words = set(toks(answer))
+    grounded = sorted({c["chunk_id"] for c in cited if words.intersection(toks(c["text"]))})
+    found = as_bool(r.get("found")) and bool(answer) and bool(grounded)
+    return dict(sub_answer=answer, found=found, evidence_ids=grounded,
+                clarification_evidence_ids=sorted({c["chunk_id"] for c in cited}),
+                missing=as_str(r.get("missing")).strip(), needs_clar=as_bool(r.get("needs_clarification")), clar=as_str(r.get("clarification")).strip())
+''')
+
+lib(r'''import ast, operator as _op
+_OPS = {ast.Add: _op.add, ast.Sub: _op.sub, ast.Mult: _op.mul, ast.Div: _op.truediv, ast.USub: _op.neg}
+def safe_calc(expr):
+    """Calculator tool: + - * / over int/float literals through the AST. Rejects booleans, other operators, division by zero and non-finite results."""
+    def ev(n):
+        if isinstance(n, ast.Expression): return ev(n.body)
+        if isinstance(n, ast.Constant) and type(n.value) in (int, float) and math.isfinite(n.value): return n.value
+        if isinstance(n, ast.BinOp) and type(n.op) in _OPS: return _OPS[type(n.op)](ev(n.left), ev(n.right))
+        if isinstance(n, ast.UnaryOp) and type(n.op) in _OPS: return _OPS[type(n.op)](ev(n.operand))
+        raise ValueError("unsupported expression")
+    v = ev(ast.parse(expr.replace(",", "").replace("%", "/100").strip(), mode="eval"))
+    if type(v) not in (int, float) or not math.isfinite(v): raise ValueError("non-finite result")
+    return v
+
+# ---- operand facts: every number must be tied to a source record, a field or label, and a unit
+FIELD_PAT = [("tuition", r"tuition per semester Rs (\d+)|tuition_per_semester_inr = (\d+)"), ("hostel", r"hostel fee per semester Rs (\d+)|hostel_fee_per_semester_inr = (\d+)"),
+             ("mess", r"mess charge per month Rs (\d+)|mess_per_month_inr = (\d+)"), ("caution", r"caution deposit Rs (\d+)|caution_deposit_inr = (\d+)")]
+ASKED_FIELD = [("tuition", r"\btuition\b"), ("hostel", r"\bhostel\b"), ("mess", r"\bmess\b"), ("caution", r"\b(?:caution|deposit)\b")]
+
+def requests_late_payment_total(question, fields):
+    if not fields or not re.search(r"\b(?:late|overdue|delay(?:ed)?|after (?:the )?due date)\b", question, re.I):
+        return False
+    if re.search(r"\b(?:on time|no delay|not late|without (?:a |the )?late fee)\b", question, re.I):
+        return False
+    surcharge_only = re.match(
+        r"\s*(?:what(?:'s| is)|how much is|calculate)\s+(?:the\s+)?(?:total\s+)?(?:late|overdue)\s+(?:fee|charge)\b",
+        question, re.I,
+    )
+    return not surcharge_only and (len(fields) > 1 or bool(re.search(r"\b(?:total|combined|amount due|amount payable)\b", question, re.I)))
+
+def late_payment_details(question, fields, evidence):
+    """Read the requested fee components and D03 Section 1.1 from the retrieved evidence."""
+    programmes, unknown, _ = resolve_programmes(question)
+    if len(programmes) != 1 or unknown:
+        return None, "the late-payment total needs one identified programme"
+    fee_source = f"T-FEE-{programmes[0]}"
+    fee_text = " ".join(c["text"] for c in evidence if c["chunk_id"] == fee_source and c.get("status", "ok") == "ok").replace(",", "")
+    amounts = {}
+    for field, pattern in FIELD_PAT:
+        if field in fields:
+            values = {int(value) for match in re.findall(pattern, fee_text) for value in match if value}
+            if len(values) != 1:
+                return None, f"the retrieved fee row does not establish one {field} amount for {programmes[0]}"
+            amounts[field] = values.pop()
+
+    policy_source = "D03-1.1"
+    policy_text = " ".join(c["text"] for c in evidence if c["chunk_id"] == policy_source)
+    weekly_rate = re.search(rf"\blate fee of Rs\.?\s*({AMOUNT})\s+per week\b", policy_text, re.I)
+    week_limit = re.search(r"\bup to (\d+)\s+weeks?\b", policy_text, re.I)
+    if not (weekly_rate and week_limit):
+        return None, "the retrieved late-fee policy must state the weekly charge and payment window"
+
+    delays = re.findall(r"\b(\d+(?:\.\d+)?)\s*[- ]?\s*(days?|weeks?)\b", question, re.I)
+    if len(delays) != 1:
+        return None, "the question must specify one payment delay in days or weeks"
+    duration, unit = delays[0]
+    delay_in_weeks = float(duration) / (7 if unit.lower().startswith("day") else 1)
+    billable_weeks = math.ceil(delay_in_weeks)
+    if billable_weeks > int(week_limit[1]):
+        return None, "the delay exceeds the payment window and the policy cancels registration"
+
+    charge = float(weekly_rate[1].replace(",", "")) * billable_weeks
+    return dict(fee_source=fee_source, policy_source=policy_source, fee_amounts=amounts, billable_weeks=billable_weeks,
+                weekly_rate=float(weekly_rate[1].replace(",", "")), late_fee=charge, total=sum(amounts.values()) + charge), ""
+
+def U(**kw): return tuple(sorted((k, v) for k, v in kw.items() if v))
+def operand_facts(val, question, evid):
+    """Candidate (unit, label, source) readings of one operand. Units: Rs, Rs per week, percentage points (pct), fraction, count, constants."""
+    out = []; same = lambda x: abs(float(x) - val) < 1e-9 * max(1, abs(val))
+    for c in evid:
+        t = c["text"].replace(",", "")
+        for label, pat in FIELD_PAT:
+            for m in re.finditer(pat, t):
+                g = next((x for x in m.groups() if x), None)
+                if g and same(g): out.append((U(Rs=1), label, c["chunk_id"]))
+        for m in re.finditer(r"Rs\.? ?(\d+(?:\.\d+)?)( per (week|day|month))?", t):
+            if same(m.group(1)): out.append((U(Rs=1, **({m.group(3): -1} if m.group(3) else {})), "amount", c["chunk_id"]))
+        for m in re.finditer(r"(\d+(?:\.\d+)?)\s?%", t):
+            p = float(m.group(1))
+            if same(p): out.append((U(pct=1), "percent", c["chunk_id"]))
+            if abs(p / 100 - val) < 1e-9: out.append((U(), "percent as fraction", c["chunk_id"]))
+        for m in re.finditer(r"(\d+)\s+(weeks?|days?|months?)", t):
+            if same(m.group(1)): out.append((U(**{m.group(2).rstrip("s"): 1}), "count", c["chunk_id"]))
+    for m in re.finditer(r"(\d+)\s+(weeks?|days?|months?)", question):
+        if same(m.group(1)): out.append((U(**{m.group(2).rstrip("s"): 1}), "count from the question", "question"))
+    if same(100): out.append((U(), "constant 100", "constant"))
+    return out
+def _dfs_consts(n):
+    if isinstance(n, ast.Constant): yield n.value
+    elif isinstance(n, ast.UnaryOp): yield from _dfs_consts(n.operand)
+    elif isinstance(n, ast.BinOp): yield from _dfs_consts(n.left); yield from _dfs_consts(n.right)
+def _unit_eval(n, pick, it):
+    if isinstance(n, ast.Expression): return _unit_eval(n.body, pick, it)
+    if isinstance(n, ast.Constant): return pick[next(it)]
+    if isinstance(n, ast.UnaryOp): return _unit_eval(n.operand, pick, it)
+    a = _unit_eval(n.left, pick, it); b = _unit_eval(n.right, pick, it)
+    if a is None or b is None: return None
+    da, db = dict(a[0]), dict(b[0])
+    if isinstance(n.op, (ast.Add, ast.Sub)): return (a[0], None) if a[0] == b[0] else None
+    sign = 1 if isinstance(n.op, ast.Mult) else -1; r = dict(da)
+    for k, v in db.items(): r[k] = r.get(k, 0) + sign * v
+    if sign == -1 and b[1] == "constant 100" and r.get("pct", 0) > 0: r["pct"] -= 1
+    return (U(**r), None)
+def run_calculation(expr, question, evid):
+    """Validate a calculation against its sources: operands come from the evidence or the question, the units combine to an amount in Rs,
+    and every requested money field is used. Check late-payment totals against the applicable charge and payment window."""
+    rec = dict(expression=expr, status="rejected", value=None, operands=[], sources={}, readings=[])
+    try:
+        tree = ast.parse(expr.replace(",", "").replace("%", "/100").strip(), mode="eval"); ops = list(_dfs_consts(tree.body)); val = safe_calc(expr)
+    except Exception as e: rec["reason"] = f"invalid expression: {e}"; return rec
+    rec["operands"] = ops
+    asked = [lab for lab, rx in ASKED_FIELD if re.search(rx, question, re.I)]
+    late_payment = None
+    if requests_late_payment_total(question, asked):
+        late_payment, why = late_payment_details(question, asked, evid)
+        if late_payment is None:
+            rec["reason"] = why
+            return rec
+        rec["late_payment"] = late_payment
+        if round(val, 2) != round(late_payment["total"], 2):
+            rec["reason"] = (f"the late-payment total is Rs {late_payment['total']:g}, including "
+                             f"Rs {late_payment['late_fee']:g} for {late_payment['billable_weeks']} billable week(s)")
+            return rec
+
+    facts = [operand_facts(o, question, evid) for o in ops]
+    if late_payment:
+        for operand, readings in zip(ops, facts):
+            if operand == late_payment["billable_weeks"]:
+                readings.insert(0, (U(week=1), "billable weeks from the question", "question"))
+    if any(not fs for fs in facts): rec["reason"] = f"operand(s) {[o for o, fs in zip(ops, facts) if not fs]} not found in the evidence or the question"; return rec
+    best = None
+    for pick in itertools.product(*[fs[:6] for fs in facts]):
+        res = _unit_eval(tree, [(p[0], p[1]) for p in pick], iter(range(len(pick))))
+        if res is None or res[0] != U(Rs=1): continue
+        if any(lab not in {p[1] for p in pick} for lab in asked): continue
+        if late_payment:
+            if any((U(Rs=1), field, late_payment["fee_source"]) not in pick for field in asked):
+                continue
+            if late_payment["billable_weeks"] and (U(Rs=1, week=-1), "amount", late_payment["policy_source"]) not in pick:
+                continue
+        best = pick; break
+    if best is None: rec["reason"] = f"no reading of the operands from their source fields gives an amount in Rs using the fields named in the question {asked}"; return rec
+    rec.update(status="ok", value=int(val) if float(val).is_integer() else round(val, 2), readings=[dict(operand=o, unit=dict(p[0]), field=p[1], source=p[2]) for o, p in zip(ops, best)],
+               sources={str(o): [p[2]] for o, p in zip(ops, best)}); return rec
+
+FMT_CALC = ('Return JSON: {"answer": string, "cited_ids": [string], "action": "answer"|"clarify"|"abstain", "calculation": string}. '
+            'In "calculation" put ONE arithmetic expression (digits and + - * / ( ) only, e.g. 150000*0.5) that gives the final amount requested, using values from the evidence or the question. State the final amount with currency in the answer itself. Leave calculation empty for lookups or non-answers.')
+
+def generate(q, evid, prior=(), feedback="", strict=False, calc=False):
+    extra = ("EARLIER FINDINGS: " + " | ".join(prior) + "\n" if prior else "") + feedback
+    sysm = SYS + (" Be strict: include only statements that are directly stated in the evidence (or simple arithmetic on it); otherwise abstain." if strict else "")
+    r = llm(build_prompt(q, evid, extra, FMT_CALC if calc else None), sysm, 400)
+    act = r.get("action") if r.get("action") in ACTIONS else ("abstain" if not r else "answer")
+    ans = as_str(r.get("answer")); expr = as_str(r.get("calculation")) if calc and act == "answer" else ""; crec = None
+    if re.search(r"\d", expr) and re.search(r"[-+*/]", expr):
+        crec = call_tool("calculator", run_calculation, expr, q, evid)
+        if crec["status"] == "ok" and crec["value"] in rs_amounts(ans) and not shown_calculation(ans, crec):
+            ans += f" [Calculated: {expr} = {crec['value']}]"
+    return dict(answer=ans, cited=as_list(r.get("cited_ids")), action=act, calc=crec)
+''')
+
+lib(r'''def agent_core(q, planner=True, tools=("sparse", "dense", "table"), max_cycles=3):
+    """Plan -> (retrieve -> read) per required hop, in order -> synthesise. A hop starts only when the hop it depends on is resolved.
+    Hard cap of 3 planning/retrieval cycles. Verification is added in Task 4."""
+    STAGE["name"] = "agent"
+    max_cycles = max(1, min(int(max_cycles), 3)); trace = dict(query=q, cycles=[], sanitiser_flags=[], notes=[], hops=[])
+    plan = plan_query(q) if planner else dict(qtype="factual", tools=list(tools), subquestions=[q], clarification="", source="fixed routing (planner, slot rules and dependency templates disabled)")
+    plan["tools"] = [t for t in plan["tools"] if t in tools]
+    if re.search(TABLE_TRIGGER[0], q.lower()) and re.search(TABLE_TRIGGER[1], q.lower()) and "table" in tools and "table" not in plan["tools"]: plan["tools"].append("table")
+    if not [t for t in plan["tools"] if t != "table"]: plan["tools"] += [t for t in ("sparse", "dense") if t in tools]
+    chain = chain_template(q) if planner else None
+    if chain and len(plan["subquestions"]) < 2 and plan["qtype"] not in ("ambiguous", "unanswerable"):
+        plan["subquestions"] = [h["sub"] for h in chain]; plan["hop_tools"] = [h["tools"] for h in chain]; plan["source"] += " + dependency template"; plan["qtype"] = "multihop"
+    trace["plan"] = plan; ask = slot_check(q) if planner else ""
+    if planner and (ask or (plan["qtype"] in ("ambiguous", "factual") and plan["clarification"].strip())):
+        trace.update(stop_reason="clarification_slot_rule" if ask else "clarification_requested", iterations=0)
+        return dict(answer=ask or plan["clarification"], action="clarify", cited=[], evidence=[], trace=trace, calc=None)
+    cap = min(2 if plan["qtype"] == "unanswerable" else 3, max_cycles); subs = plan["subquestions"][:3] or [q]; hop_tools = (plan.get("hop_tools") or [None] * 3)
+    hops = [dict(hop=i + 1, subquestion=sq, required=True, depends_on=(i if i else None), tools=hop_tools[i] if i < len(hop_tools) else None, found=False, finding="", attempts=0, evidence_ids=[]) for i, sq in enumerate(subs)]
+    per_hop = [[] for _ in hops]; step = dict(found=False, missing=""); i = 0
+    for cyc in range(1, cap + 1):
+        h = hops[i]; prev = hops[i - 1]["finding"] if i else ""
+        rq = h["subquestion"] + (" " + prev if prev else "") + (" " + step["missing"] if h["attempts"] and step.get("missing") else "")
+        base = [t for t in (h["tools"] or plan["tools"]) if t in tools] or [t for t in plan["tools"] if t in tools]; cyc_tools = list(base)
+        if h["attempts"] > 0: cyc_tools += [t for t in ("sparse", "dense") if t in tools and t not in cyc_tools]
+        lists, used = [], []
+        for t in cyc_tools:
+            res = run_tool(t, rq, trace["sanitiser_flags"]); lists.append(res)
+            used.append(dict(tool=t, input=rq, output=[ekey(c).rstrip("|") for c in res], statuses=sorted({c.get("status", "ok") for c in res})))
+        per_hop[i] = merge_round_robin([merge_round_robin(lists, 8), per_hop[i]], 8)
+        read_ev = merge_round_robin([per_hop[i]] + [x[:2] for x in per_hop[:i]], 10)
+        step = step_read(h["subquestion"], read_ev, [x["finding"] for x in hops[:i]])
+        current_ids = {c["chunk_id"] for c in per_hop[i] if c.get("status", "ok") == "ok"}
+        h["attempts"] += 1
+        h["found"] = step["found"] and bool(current_ids.intersection(step["evidence_ids"]))
+        h["finding"] = step["sub_answer"] if h["found"] else ""
+        h["evidence_ids"] = step["evidence_ids"] if h["found"] else []
+        if not h["found"] and not step["missing"]:
+            step["missing"] = "A nonempty finding supported by evidence from this hop."
+        trace["cycles"].append(dict(cycle=cyc, hop=h["hop"], required=h["required"], depends_on=h["depends_on"], attempt=h["attempts"], subquestion=h["subquestion"], retrieval_query=rq, tools=used,
+                                    evidence_sent_to_reader=[ekey(c).rstrip("|") for c in read_ev], sub_answer=step["sub_answer"], found=h["found"], missing=step["missing"],
+                                    finding_evidence_ids=h["evidence_ids"]))
+        if step["needs_clar"] and len(subs) == 1 and asks_for_detail(step["clar"]) and current_ids.intersection(step["clarification_evidence_ids"]):
+            trace.update(stop_reason="clarification_after_evidence", iterations=len(trace["cycles"]), hops=hops)
+            return dict(answer=step["clar"], action="clarify", cited=[], evidence=read_ev, trace=trace, calc=None)
+        if h["found"]: i += 1
+        if i == len(hops): break
+    complete = i == len(hops); trace.update(iterations=len(trace["cycles"]), hops=hops)
+    trace["stop_reason"] = "plan_complete" if complete else ("dependency_unresolved" if len(hops) > 1 else "max_cycles_reached_evidence_insufficient")
+    final_ev = merge_round_robin(per_hop, 10); trace["generator_evidence"] = [ekey(c).rstrip("|") for c in final_ev]
+    if not complete:
+        trace["unresolved_hop"] = hops[i]["hop"]
+        return dict(answer=NO_HOP_ANSWER, action="abstain", cited=[], evidence=final_ev, trace=trace, calc=None)
+    g = generate(q, final_ev, [x["finding"] for x in hops] if len(hops) > 1 else (), calc=True)
+    g.update(evidence=final_ev, trace=trace); return g
+
+def show_trace(q, r):
+    t = r["trace"]; print("=" * 100); print("QUERY :", q); print("CLASS :", t["plan"]["qtype"], f"(from {t['plan'].get('source')})", "| required hops:", [h["subquestion"][:70] for h in t.get("hops", [])] or t["plan"]["subquestions"], "| tools:", t["plan"]["tools"])
+    for c in t["cycles"]:
+        print(f"  cycle {c['cycle']} (hop {c['hop']}, required={c['required']}, depends on hop {c['depends_on']}, attempt {c['attempt']}): {c['subquestion'][:90]!r}"); print(f"    retrieval query: {c['retrieval_query'][:150]!r}")
+        for u in c["tools"]: print(f"    tool {u['tool']:6s} status={u['statuses']} -> {u['output']}")
+        print(f"    evidence sent to reader: {c['evidence_sent_to_reader']}"); print(f"    reader: found={c['found']} sub_answer={c['sub_answer'][:140]!r}")
+    print("ITERATIONS:", t["iterations"], "| STOP:", t["stop_reason"], "| evidence sent to generator:", t.get("generator_evidence"), "| sanitiser removed:", t["sanitiser_flags"][:2])
+    print("ANSWER:", r["action"], "|", r["answer"][:260], "| calc:", r.get("calc") and (r["calc"].get("status"), r["calc"].get("value")))
+''')
+
+run(r'''# Table tool: the special cases are shown with their status so the reader can see what the tool really returned.
+for qq in ["What is the tuition fee for MBA?", "What is the tuition fee for B.Tech Civil?", "What are the hostel fees for MBA and PhD students?", "What is the maximum duration of the M.Tech programme?",
+           "What is the fee for B.Tech?", "How much is the MBA fee?"]:
+    out = tool_table(qq); print(f"{qq!r}\n   ->", [(c["chunk_id"], c["field"], c["status"]) for c in out][:6], "...\n")''')
+
+run(r'''# Representative traces (agent without the verifier): table lookup, single hop, dependent multi-hop, clarification, conflict, out of scope, unknown programme
+DEMO = {}
+for qid in ["F4", "F2", "M1", "M2", "M3", "M4", "A3", "A4", "C1", "C4", "U3", "U1"]:
+    q = BK.set_index("qid").question[qid]; reset(); DEMO[qid] = agent_core(q); show_trace(f"[{qid}] " + q, DEMO[qid])
+reset(); DEMO["H3"] = agent_core(HK.set_index("qid").question["H3"]); show_trace("[H3, held-out multi-hop] " + HK.set_index("qid").question["H3"], DEMO["H3"])
+for tag, qq in [("X1", "What is the tuition fee for B.Tech Civil?"), ("X2", "What is the hostel fee for MBA and PhD students?")]:
+    reset(); DEMO[tag] = agent_core(qq); show_trace(f"[{tag}] " + qq, DEMO[tag])
+json.dump({k: v["trace"] for k, v in DEMO.items()}, open(f"{OUT}/task3_traces.json", "w"), indent=1, default=str)''')
+
+obs(r'''stops = pd.Series([v["trace"]["stop_reason"] for v in DEMO.values()]).value_counts().to_dict()
+ok_demo = {q: is_correct(item(q), dict(answer=DEMO[q]["answer"], action=DEMO[q]["action"])) for q in DEMO if q in set(BK.qid) | set(HK.qid)}
+good = [q for q, v in ok_demo.items() if v]; bad = [q for q, v in ok_demo.items() if not v]
+multi = {q: [c["found"] for c in DEMO[q]["trace"]["cycles"]] for q in ("M1", "M2", "M3", "M4", "H3") if q in DEMO}
+nh = {q: len(DEMO[q]["trace"].get("hops", [])) for q in DEMO}
+display(Markdown(f"""**Observed in this run.** {len(DEMO)} complete traces are printed above (benchmark items, the held-out multi-hop item H3, and two programme edge cases X1 and X2). Stop reasons over these traces: {stops}. Draft answers (before verification) judged by the Task 2 rubric: correct {good}, not correct {bad}. Hop results of the dependent questions (found per cycle): {multi}.
+
+**Reading the traces.** Hops per question in this run: {nh}. Every hop of a plan is required, a hop starts only when the hop it depends on is resolved, and hop k+1 is retrieved with the finding of hop k. The dependency template is designed to give M1 (rule, then table amount) and M2 (offence consequence, then effect on the scholarship) two dependent hops; in this run M1 had {nh.get('M1')} hop(s) and M2 had {nh.get('M2')}. The hops of M3, M4 and H3 come from the planner or the template, see the printed plans. A trace whose stop reason is `dependency_unresolved` is an unsuccessful multi-hop case: the agent abstained because a required hop stayed unresolved. X1 (B.Tech Civil) and X2 (MBA and PhD) show that an unknown programme is reported as `not_found` instead of silently falling back to other rows.
+
+**Where planning helps and where it costs.** Planning helps for questions that need a table value and a rule, and for questions that must be clarified before any retrieval. It adds LLM calls (planner, one reader call per hop, synthesis), which a single RAG call does not need for a single fact lookup. The slot rules and the planner can misroute a question, and a wrong route gives a wrong behaviour.
+
+**Limitations.** The planner is the same small model as the rest of the system, the slot rules and table keywords are hand written, and the sub-question quality is not checked. **Improvement.** A few shot or trained router, and a check that every planned sub-question can be answered from the corpus before it is used."""))''')

@@ -1,0 +1,36 @@
+"""Execute every notebook cell and check the resulting tables with offline fixtures."""
+import os, sys, re, shutil, subprocess
+import nbformat
+from offline_fixture import prepare_workspace, reader_fixture
+
+HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE); sys.path.insert(0, ROOT)
+workspace = prepare_workspace(ROOT, "dryrun")
+import build_nb
+path, _ = build_nb.build(str(workspace / "dry_nb.ipynb")); nb = nbformat.read(path, 4); ns = {"__name__": "dry"}
+def first_ids(prompt): return re.findall(r'<evidence id="([^"]+)"', prompt)
+def fake(prompt, system="", max_tokens=350):
+    ns["M"]["calls"] += 1
+    if system == ns.get("PLAN_SYS"):
+        q = prompt.split("QUERY:")[1].strip(); return dict(qtype="factual", tools=["sparse", "dense"], subquestions=[q], clarification="")
+    if '"sub_answer"' in prompt: return reader_fixture(prompt)
+    if "atomic factual claims" in prompt:
+        a = prompt.split("ANSWER:")[1].split("Split the answer")[0].strip(); return dict(claims=[x for x in re.split(r"(?<=[.!?])\s+", re.sub(r"\[Calculated:[^\]]*\]", "", a)) if len(x.split()) >= 3][:12])
+    if "CLAIMS:" in prompt:
+        ids = first_ids(prompt); n = len(re.findall(r"^\d+\. ", prompt.split("CLAIMS:")[1], re.M)); return dict(verdicts=[dict(claim_id=i, verdict="supported", evidence_id=(ids[0] if ids else ""), answers_amount=True) for i in range(n)])
+    ids = first_ids(prompt)
+    if ids:
+        txt = re.search(r">([^<]+)</evidence>", prompt).group(1); return dict(answer=txt, cited_ids=ids[:1], action="answer", calculation="")
+    return dict(answer="I do not know.", action="abstain", confidence=0.1)
+for i, c in enumerate(nb.cells):
+    if c.cell_type != "code": continue
+    src = c.source
+    if "init_llm()" in src and "INFO = init_llm()" in src: src = src.replace("INFO = init_llm()", "INFO = dict(digest='dry', size=0); MANIFEST.update(model_digest='dry', llm_device='fake'); require_inputs()")
+    try: exec(compile(src, f"<cell {i}>", "exec"), ns)
+    except Exception as e:
+        print(f"DRY RUN FAILED in cell {i}: {type(e).__name__}: {e}\n--- cell starts with: {src[:120]!r}"); raise
+    if "def call_ollama" in src: ns["llm"] = fake
+(workspace / "tests").mkdir()
+checker = workspace / "tests" / "recompute_metrics.py"
+shutil.copy2(os.path.join(HERE, "recompute_metrics.py"), checker)
+subprocess.run([sys.executable, str(checker), "dryrun"], check=True)
+print("DRY RUN OK: all", sum(1 for c in nb.cells if c.cell_type == "code"), "code cells executed with offline fixtures")
