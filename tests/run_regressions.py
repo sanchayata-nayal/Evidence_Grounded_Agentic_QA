@@ -72,12 +72,17 @@ STUB["calls"] = 0
 def h_unresolved(prompt, system):
     if system == ns["PLAN_SYS"]: return dict(qtype="multihop", tools=["sparse"], subquestions=["refund rule for withdrawal", "tuition of MBA"], clarification="")
     if '"sub_answer"' in prompt:
-        if "refund rule" in prompt.split("QUESTION:")[1][:60]:
+        subquestion = prompt.split("QUESTION:", 1)[1].splitlines()[0]
+        if "Which rule or rate" in subquestion:
             return reader_fixture(prompt)
         return dict(sub_answer="", found=False, missing="tuition", needs_clarification=False, clarification="")
     return dict(answer="A confident but unsupported answer", cited_ids=[], action="answer")
 STUB["handler"] = h_unresolved; ns["reset"]()
-r = ns["agent_core"]("A hard question about refund and tuition for MBA", planner=True); check("R24", "agent_core", "second hop never resolved", "abstain, dependency_unresolved", (r["action"], r["trace"]["stop_reason"]), r["action"] == "abstain" and r["trace"]["stop_reason"] == "dependency_unresolved")
+r = ns["agent_core"]("A hard question about refund and tuition for MBA", planner=True)
+check("R24", "agent_core", "second hop never resolved", "abstain after the first hop succeeds",
+      (r["action"], r["trace"]["stop_reason"], r["trace"].get("unresolved_hop")),
+      r["action"] == "abstain" and r["trace"]["stop_reason"] == "dependency_unresolved"
+      and r["trace"].get("unresolved_hop") == 2)
 STUB["handler"] = lambda p, s: dict(sub_answer="", found=False, missing="more", needs_clarification=False, clarification="") if '"sub_answer"' in p else (dict(qtype="factual", tools=["sparse"], subquestions=["one"], clarification="") if s == ns["PLAN_SYS"] else {})
 r = ns["agent_core"]("What is the capital of Australia?", max_cycles=99); check("R25", "agent_core", "max_cycles=99, nothing found", "at most 3 cycles, abstain", (r["trace"]["iterations"], r["action"]), r["trace"]["iterations"] <= 3 and r["action"] == "abstain")
 STUB["handler"] = None; r = ns["agent_core"]("What is the passing mark?"); check("R26", "agent_core", "model returns nothing at all", "no exception, abstain", r["action"], r["action"] in ("abstain",))

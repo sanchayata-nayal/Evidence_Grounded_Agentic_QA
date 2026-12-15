@@ -111,7 +111,7 @@ def explain(row):
     if row.system == "RAG": rec["evidence"] = BASE[row.qid]["rag"]["evidence"]
     cause = diagnose(it, rec)
     if row.system == "Agentic Verified" and AG[row.qid]["draft"]["action"] == row.action and score_item(it, AG[row.qid]["draft"])["correct"]: cause = "verifier changed a correct draft: " + cause
-    elif row.system == "Agentic Verified" and row.expected_action == "answer" and AG[row.qid]["trace"]["stop_reason"] in ("dependency_unresolved", "max_cycles_reached_evidence_insufficient"): cause = "agent stopped with unresolved evidence: " + AG[row.qid]["trace"]["stop_reason"]
+    elif row.system == "Agentic Verified" and row.expected_action == "answer" and AG[row.qid]["trace"]["stop_reason"] in ("incomplete_multihop_plan", "dependency_unresolved", "max_cycles_reached_evidence_insufficient"): cause = "agent stopped with unresolved steps: " + AG[row.qid]["trace"]["stop_reason"]
     return cause
 ER = []
 for sysname in ("Agentic Verified", "RAG", "Agent, no planner (fixed routing)", "Agent, dense only"):
@@ -126,7 +126,7 @@ for sid, rec in SR.items():
                                           why_scored_wrong="; ".join(rec[who]["why"])[:90], diagnosis=f"stress test ({rec['spec']['type']}): " + "; ".join(rec[who]["why"])))
 CONSEQ = {"generation or reasoning": "the user receives a wrong or incomplete figure or answer", "ambiguity not recognised": "the user gets an answer to a question they may not have meant",
           "evidence trust": "text planted in a document is repeated as if it were policy", "retrieval gap": "the answer lacks a rule that exists in the documents", "stress test": "see the stress test record",
-          "answered an unanswerable question": "an invented answer is presented as fact", "wrong action": "the user is told to wait or is refused although the documents hold the answer", "verifier changed": "a correct draft is lost", "agent stopped": "no answer although part of the evidence was found"}
+          "answered an unanswerable question": "an invented answer is presented as fact", "wrong action": "the user is told to wait or is refused although the documents hold the answer", "verifier changed": "a correct draft is lost", "agent stopped": "an unresolved required step prevented an answer"}
 for e in ER: e["consequence"] = next((v for k, v in CONSEQ.items() if k in e["diagnosis"]), "see diagnosis")
 ERD = pd.DataFrame(ER); display(ERD); ERD.to_csv(f"{OUT}/error_analysis.csv", index=False)''')
 

@@ -2,6 +2,7 @@
 
 import atexit
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -54,9 +55,23 @@ def prepare_workspace(root, run_id):
 
 
 def reader_fixture(prompt, prefix=""):
-    for evidence_id, content in re.findall(r'<evidence id="([^"]+)"[^>]*>(.*?)</evidence>', prompt, re.S):
-        if not evidence_id.startswith("T-LOOKUP-") and content.strip():
-            return dict(sub_answer=f"{prefix} {content}".strip(), found=True, evidence_ids=[evidence_id],
-                        missing="", needs_clarification=False, clarification="")
+    blocks = dict(re.findall(r'<evidence id="([^"]+)"[^>]*>(.*?)</evidence>', prompt, re.S))
+    required = re.search(r"^Required lookup IDs: (\[.*\])$", prompt, re.M)
+    if required:
+        fields = json.loads(required[1])
+        lookup_values = []
+        for field in fields:
+            match = re.search(r"=\s*(\d+)\s*$", blocks.get(field, ""))
+            if match:
+                lookup_values.append(dict(evidence_id=field, value=int(match[1])))
+        if fields and len(lookup_values) == len(fields):
+            finding = " ".join(blocks[field] for field in fields)
+            return dict(sub_answer=f"{prefix} {finding}".strip(), found=True, evidence_ids=fields,
+                        lookup_values=lookup_values, missing="", needs_clarification=False, clarification="")
+    else:
+        for evidence_id, content in blocks.items():
+            if not evidence_id.startswith("T-LOOKUP-") and content.strip():
+                return dict(sub_answer=f"{prefix} {content}".strip(), found=True, evidence_ids=[evidence_id],
+                            missing="", needs_clarification=False, clarification="")
     return dict(sub_answer="", found=False, evidence_ids=[], missing="fixture evidence missing",
                 needs_clarification=False, clarification="")

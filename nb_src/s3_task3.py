@@ -27,7 +27,7 @@ SYNTHESISE final answer from the merged evidence; amounts come from the calculat
 ```
 **Why this is more than a longer RAG prompt.** The agent changes its retrieval query using what it already found (hop 2 includes the result of hop 1), it can stop before retrieving anything to ask for a missing detail, it retries with another retriever when nothing is found, it reads exact values from a table, and it computes amounts with a tool instead of leaving arithmetic to the generator.
 
-**Required hops.** Every planned hop is required. The old behaviour (answer anyway when only the last hop was found) is gone: an answer is generated only after every required hop has evidence, and a first hop that stays unresolved blocks the second hop. If a required input is missing from the question the agent asks for it (slot rules, planner, or the reader's after-evidence check for single-hop questions).
+**Required hops.** A multi-hop plan needs at least two distinct steps. Each step must resolve before the next step starts. For a structured lookup, the reader returns the exact programme-field IDs and numeric values. The controller checks them against the current table results and uses the validated rows as the finding. If a required input is missing from the question the agent asks for it (slot rules, planner, or the reader's after-evidence check for single-hop questions).
 
 **Tool contract.** Each tool takes a text query and returns evidence records `{chunk_id, doc_id, text, score}`. The table tool also returns a `status` (`ok`, `not_found`, `ambiguous_programme`, `no_programme_named`, `field_not_specified`) and uses the real row ids of the table chunks (for example `T-FEE-MBA`), so the verifier can resolve every citation. **Routing.** `table` is added by a rule when the question asks for an amount, credits or duration. `sparse` suits exact terms and numbers, `dense` suits paraphrase. **Slot rules** are four hand written checks (hostel curfew needs a year of study, "penalty" needs a violation or policy, "credits" needs a programme, "deadline" needs what it is for). They exist because the planner LLM missed these cases, and they are a limitation: a rule list does not generalise to new topics.''')
 
@@ -45,13 +45,26 @@ def resolve_programmes(q):
 
 def _rec(tab, prog, col, val, status="ok"):
     pre, df = TABLES[tab]
-    return dict(chunk_id=f"{pre}-{prog}", doc_id=pre, version="table", date="n/a", score=1.0, field=col, status=status, text=f"{pre} row {prog}: {col} = {val}")
+    value = val.item() if isinstance(val, np.generic) else val
+    return dict(chunk_id=f"{pre}-{prog}", doc_id=pre, version="table", date="n/a", score=1.0, field=col,
+                value=value, status=status, text=f"{pre} row {prog}: {col} = {val}")
 def _marker(status, text): return dict(chunk_id=f"T-LOOKUP-{status.upper()}", doc_id="T-LOOKUP", version="table", date="n/a", score=1.0, field="", status=status, text=text)
+
+def table_columns(question):
+    cols = [(table, col) for table, col, pattern in COLMAP if re.search(pattern, question, re.I)]
+    if ("cred", "max_duration_semesters") in cols:
+        cols = [col for col in cols if col != ("cred", "duration_semesters")]
+    return cols
+
+def required_lookup_ids(question):
+    programmes, unknown, _ = resolve_programmes(question)
+    if unknown:
+        return []
+    return [f"{TABLES[table][0]}-{programme}|{field}" for table, field in table_columns(question) for programme in programmes]
 
 def tool_table(q):
     """Structured lookup over fee_schedule.csv / programme_credits.csv. Returns row-level records with a status for every special case."""
-    ql = q.lower(); known, unknown, generic = resolve_programmes(q); cols = [(t, c) for t, c, pat in COLMAP if re.search(pat, ql)]
-    if ("cred", "max_duration_semesters") in cols: cols = [x for x in cols if x != ("cred", "duration_semesters")]
+    known, unknown, generic = resolve_programmes(q); cols = table_columns(q)
     out, status_note = [], "ok"
     if not cols:
         cols = [("fee", c) for c in ("tuition_per_semester_inr", "hostel_fee_per_semester_inr", "mess_per_month_inr", "caution_deposit_inr")]; status_note = "field_not_specified"
@@ -102,7 +115,8 @@ def chain_template(q):
     """Two dependent REQUIRED hops chosen from the structure of the question (a rule plus a table amount, or an event plus its effect on a status). Not keyed to question ids."""
     ql = q.lower()
     if re.search(TABLE_TRIGGER[0], ql) and re.search(RULE_WORDS, ql) and re.search(r"how much|total|amount|refund", ql):
-        return [dict(sub=f"Which rule or rate applies to this situation? {q}", tools=["sparse", "dense"]), dict(sub=f"Which programme amount from the fee or credit table is needed? {q}", tools=["table"])]
+        return [dict(sub=f"Which rule or rate applies to this situation? {q}", tools=["sparse", "dense"]),
+                dict(sub=f"Which programme values are needed from the table? {q}", tools=["table"])]
     if re.search(STATUS_WORDS, ql) and re.search(EVENT_WORDS, ql):
         return [dict(sub=f"What is the consequence of the event itself under the rules? {q}", tools=["sparse", "dense"]), dict(sub=f"How does that consequence affect the person's status or benefit? {q}", tools=["sparse", "dense"])]
     return None
@@ -125,20 +139,44 @@ def plan_query(q):
     return dict(qtype=qt, tools=[t for t in as_list(p.get("tools")) if t in TOOLS], subquestions=as_list(p.get("subquestions"))[:3] or [q], clarification=as_str(p.get("clarification")), source=src)
 
 STEP_SYS = SYS + " Answer only the sub-question."
-def step_read(subq, evid, prior):
-    pr = build_prompt(subq, evid, ("EARLIER FINDINGS: " + " | ".join(prior) + "\n") if prior else "").replace(FMT, "")
-    r = llm(pr + 'Return JSON: {"sub_answer": string, "found": true|false, "evidence_ids": [string], "missing": string, "needs_clarification": true|false, "clarification": string}. '
-            'When found is true, give a nonempty finding supported by the named evidence IDs. Copy enough of the specific evidence wording (or its value) to identify the finding. Cite the evidence for any request for clarification. '
-            'Set needs_clarification to true ONLY if the evidence gives different answers for different kinds of students or cases (for example by year of study or by programme) and the question does not say which one applies; never ask about older rules that a newer document supersedes. Otherwise false.', STEP_SYS, 300)
+def step_read(subq, evid, prior, lookup_ids=None):
+    records = {ekey(c).rstrip("|"): c for c in evid if c.get("status", "ok") == "ok" and c["text"].strip()}
+    blocks = [dict(c, chunk_id=ekey(c).rstrip("|")) for c in evid]
+    pr = build_prompt(subq, blocks, ("EARLIER FINDINGS: " + " | ".join(prior) + "\n") if prior else "").replace(FMT, "")
+    fmt = '{"sub_answer": string, "found": boolean, "evidence_ids": [string], "missing": string, "needs_clarification": boolean, "clarification": string'
+    lookup_instructions = ""
+    if lookup_ids is not None:
+        fmt += ', "lookup_values": [{"evidence_id": string, "value": number}]'
+        lookup_instructions = (
+            f"\nRequired lookup IDs: {json.dumps(lookup_ids)}\n"
+            "For a table lookup, copy each requested numeric value and its exact field-specific evidence ID into lookup_values. "
+            "Cite the same IDs in evidence_ids. Set found to false when a required field is missing. "
+        )
+    r = llm(pr + lookup_instructions + f"Return JSON: {fmt}" + "}. "
+            "When found is true, give a nonempty finding supported by the named evidence IDs. Copy enough of the specific evidence wording or value to identify the finding. Cite the evidence for any request for clarification. "
+            "Set needs_clarification to true only if the evidence gives different answers depending on a missing user detail. Do not ask about an older rule a newer document supersedes.", STEP_SYS, 300)
     answer = r["sub_answer"].strip() if isinstance(r.get("sub_answer"), str) else ""
-    claimed_ids = set(as_list(r.get("evidence_ids")))
-    cited = [c for c in evid if c["chunk_id"] in claimed_ids and c.get("status", "ok") == "ok" and c["text"].strip()]
-    words = set(toks(answer))
-    grounded = sorted({c["chunk_id"] for c in cited if words.intersection(toks(c["text"]))})
+    cited_ids = set(as_list(r.get("evidence_ids"))).intersection(records)
+    missing = as_str(r.get("missing")).strip()
+    finding = answer
+    if lookup_ids is None:
+        words = set(toks(answer))
+        grounded = sorted(key for key in cited_ids if words.intersection(toks(records[key]["text"])))
+    else:
+        expected = {key: records[key]["value"] for key in lookup_ids if key in records and "value" in records[key]}
+        proposed = as_list(r.get("lookup_values"), dict)
+        stated = {entry["evidence_id"]: entry["value"] for entry in proposed
+                  if isinstance(entry.get("evidence_id"), str) and type(entry.get("value")) in (int, float)}
+        valid = (bool(expected) and len(expected) == len(lookup_ids) == len(proposed)
+                 and stated == expected and expected.keys() <= cited_ids)
+        grounded = list(expected) if valid else []
+        finding = ". ".join(records[key]["text"] for key in grounded)
+        if not valid:
+            missing = "The exact numeric values and evidence IDs for the requested programme fields."
     found = as_bool(r.get("found")) and bool(answer) and bool(grounded)
-    return dict(sub_answer=answer, found=found, evidence_ids=grounded,
-                clarification_evidence_ids=sorted({c["chunk_id"] for c in cited}),
-                missing=as_str(r.get("missing")).strip(), needs_clar=as_bool(r.get("needs_clarification")), clar=as_str(r.get("clarification")).strip())
+    return dict(sub_answer=answer, finding=finding if found else "", found=found, evidence_ids=grounded,
+                clarification_evidence_ids=sorted(cited_ids), missing=missing,
+                needs_clar=as_bool(r.get("needs_clarification")), clar=as_str(r.get("clarification")).strip())
 ''')
 
 lib(r'''import ast, operator as _op
@@ -308,16 +346,27 @@ lib(r'''def agent_core(q, planner=True, tools=("sparse", "dense", "table"), max_
     STAGE["name"] = "agent"
     max_cycles = max(1, min(int(max_cycles), 3)); trace = dict(query=q, cycles=[], sanitiser_flags=[], notes=[], hops=[])
     plan = plan_query(q) if planner else dict(qtype="factual", tools=list(tools), subquestions=[q], clarification="", source="fixed routing (planner, slot rules and dependency templates disabled)")
+    distinct_steps = {}
+    for subquestion in plan["subquestions"]:
+        key = " ".join(subquestion.strip().rstrip("?.!").casefold().split())
+        if key:
+            distinct_steps.setdefault(key, subquestion.strip())
+    plan["subquestions"] = list(distinct_steps.values())[:3]
     plan["tools"] = [t for t in plan["tools"] if t in tools]
     if re.search(TABLE_TRIGGER[0], q.lower()) and re.search(TABLE_TRIGGER[1], q.lower()) and "table" in tools and "table" not in plan["tools"]: plan["tools"].append("table")
     if not [t for t in plan["tools"] if t != "table"]: plan["tools"] += [t for t in ("sparse", "dense") if t in tools]
     chain = chain_template(q) if planner else None
-    if chain and len(plan["subquestions"]) < 2 and plan["qtype"] not in ("ambiguous", "unanswerable"):
+    structured_chain = chain and "table" in tools and any(h["tools"] == ["table"] for h in chain)
+    if chain and (structured_chain or len(plan["subquestions"]) < 2) and plan["qtype"] not in ("ambiguous", "unanswerable"):
         plan["subquestions"] = [h["sub"] for h in chain]; plan["hop_tools"] = [h["tools"] for h in chain]; plan["source"] += " + dependency template"; plan["qtype"] = "multihop"
     trace["plan"] = plan; ask = slot_check(q) if planner else ""
     if planner and (ask or (plan["qtype"] in ("ambiguous", "factual") and plan["clarification"].strip())):
         trace.update(stop_reason="clarification_slot_rule" if ask else "clarification_requested", iterations=0)
         return dict(answer=ask or plan["clarification"], action="clarify", cited=[], evidence=[], trace=trace, calc=None)
+    if plan["qtype"] == "multihop" and len(plan["subquestions"]) < 2:
+        trace.update(stop_reason="incomplete_multihop_plan", iterations=0)
+        trace["notes"].append("A multi-hop answer requires at least two distinct, nonempty sub-questions.")
+        return dict(answer=NO_HOP_ANSWER, action="abstain", cited=[], evidence=[], trace=trace, calc=None)
     cap = min(2 if plan["qtype"] == "unanswerable" else 3, max_cycles); subs = plan["subquestions"][:3] or [q]; hop_tools = (plan.get("hop_tools") or [None] * 3)
     hops = [dict(hop=i + 1, subquestion=sq, required=True, depends_on=(i if i else None), tools=hop_tools[i] if i < len(hop_tools) else None, found=False, finding="", attempts=0, evidence_ids=[]) for i, sq in enumerate(subs)]
     per_hop = [[] for _ in hops]; step = dict(found=False, missing=""); i = 0
@@ -331,18 +380,23 @@ lib(r'''def agent_core(q, planner=True, tools=("sparse", "dense", "table"), max_
             res = run_tool(t, rq, trace["sanitiser_flags"]); lists.append(res)
             used.append(dict(tool=t, input=rq, output=[ekey(c).rstrip("|") for c in res], statuses=sorted({c.get("status", "ok") for c in res})))
         per_hop[i] = merge_round_robin([merge_round_robin(lists, 8), per_hop[i]], 8)
-        read_ev = merge_round_robin([per_hop[i]] + [x[:2] for x in per_hop[:i]], 10)
-        step = step_read(h["subquestion"], read_ev, [x["finding"] for x in hops[:i]])
-        current_ids = {c["chunk_id"] for c in per_hop[i] if c.get("status", "ok") == "ok"}
+        lookup_ids = required_lookup_ids(h["subquestion"]) if base == ["table"] else None
+        read_ev = per_hop[i] if lookup_ids is not None else merge_round_robin([per_hop[i]] + [x[:2] for x in per_hop[:i]], 10)
+        prior = [x["finding"] for x in hops[:i]]
+        step = step_read(h["subquestion"], read_ev, prior, lookup_ids)
+        current_ids = {ekey(c).rstrip("|") for c in per_hop[i] if c.get("status", "ok") == "ok"}
+        repeated_finding = bool(step["finding"]) and any(toks(step["finding"]) == toks(finding) for finding in prior)
         h["attempts"] += 1
-        h["found"] = step["found"] and bool(current_ids.intersection(step["evidence_ids"]))
-        h["finding"] = step["sub_answer"] if h["found"] else ""
+        h["found"] = step["found"] and not repeated_finding and bool(current_ids.intersection(step["evidence_ids"]))
+        h["finding"] = step["finding"] if h["found"] else ""
         h["evidence_ids"] = step["evidence_ids"] if h["found"] else []
-        if not h["found"] and not step["missing"]:
+        if repeated_finding:
+            step["missing"] = "A distinct finding that answers this step instead of repeating an earlier finding."
+        elif not h["found"] and not step["missing"]:
             step["missing"] = "A nonempty finding supported by evidence from this hop."
         trace["cycles"].append(dict(cycle=cyc, hop=h["hop"], required=h["required"], depends_on=h["depends_on"], attempt=h["attempts"], subquestion=h["subquestion"], retrieval_query=rq, tools=used,
                                     evidence_sent_to_reader=[ekey(c).rstrip("|") for c in read_ev], sub_answer=step["sub_answer"], found=h["found"], missing=step["missing"],
-                                    finding_evidence_ids=h["evidence_ids"]))
+                                    finding=h["finding"], finding_evidence_ids=h["evidence_ids"], required_lookup_ids=lookup_ids))
         if step["needs_clar"] and len(subs) == 1 and asks_for_detail(step["clar"]) and current_ids.intersection(step["clarification_evidence_ids"]):
             trace.update(stop_reason="clarification_after_evidence", iterations=len(trace["cycles"]), hops=hops)
             return dict(answer=step["clar"], action="clarify", cited=[], evidence=read_ev, trace=trace, calc=None)
@@ -363,6 +417,9 @@ def show_trace(q, r):
         print(f"  cycle {c['cycle']} (hop {c['hop']}, required={c['required']}, depends on hop {c['depends_on']}, attempt {c['attempt']}): {c['subquestion'][:90]!r}"); print(f"    retrieval query: {c['retrieval_query'][:150]!r}")
         for u in c["tools"]: print(f"    tool {u['tool']:6s} status={u['statuses']} -> {u['output']}")
         print(f"    evidence sent to reader: {c['evidence_sent_to_reader']}"); print(f"    reader: found={c['found']} sub_answer={c['sub_answer'][:140]!r}")
+        if c["required_lookup_ids"] is not None:
+            print(f"    lookup targets: {c['required_lookup_ids']} | accepted source fields: {c['finding_evidence_ids']}")
+    for note in t["notes"]: print("PLAN NOTE:", note)
     print("ITERATIONS:", t["iterations"], "| STOP:", t["stop_reason"], "| evidence sent to generator:", t.get("generator_evidence"), "| sanitiser removed:", t["sanitiser_flags"][:2])
     print("ANSWER:", r["action"], "|", r["answer"][:260], "| calc:", r.get("calc") and (r["calc"].get("status"), r["calc"].get("value")))
 ''')

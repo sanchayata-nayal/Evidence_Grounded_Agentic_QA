@@ -345,3 +345,104 @@ check("R103", "requested fact", "imperative question with a contradictory format
 result = rc("150000*0.5", Q_M1, [MBA, D31])
 check("R104", "calculator", "M1 MBA withdrawal refund", "ok 75000",
       (result["status"], result["value"]), result["status"] == "ok" and result["value"] == 75000)
+
+# Issue 2: a dependent step must resolve the value it was asked to find.
+rate_finding = "50% of the tuition fee is refunded."
+tuition_key = "T-FEE-MBA|tuition_per_semester_inr"
+hostel_key = "T-FEE-MBA|hostel_fee_per_semester_inr"
+q_m3 = item("M3").question
+original_tools = ns["TOOLS"].copy()
+
+def dependent_model(finding, lookup_values, plan_type="factual", subquestions=None):
+    def reply(prompt, system):
+        if system == ns["PLAN_SYS"]:
+            return dict(qtype=plan_type, tools=["sparse", "table"],
+                        subquestions=subquestions or ["Find the governing rule"], clarification="")
+        if '"sub_answer"' in prompt:
+            if "Which rule or rate applies" in prompt.split("QUESTION:")[-1][:80]:
+                return dict(found=True, sub_answer=rate_finding, evidence_ids=["D03-2.1"])
+            return dict(found=True, sub_answer=finding, evidence_ids=["T-FEE-MBA", *lookup_values],
+                        lookup_values=[dict(evidence_id=key, value=value) for key, value in lookup_values.items()])
+        return dict(action="answer", answer="The tuition refund is Rs 75,000.", calculation="150000*0.5",
+                    cited_ids=["D03-2.1", "T-FEE-MBA"])
+    return reply
+
+try:
+    ns["TOOLS"]["sparse"] = ns["TOOLS"]["dense"] = lambda query: [dict(D31, field="", status="ok")]
+    invalid_reads = (
+        (rate_finding, {}),
+        ("The MBA hostel fee is Rs 50,000.", {hostel_key: 50000}),
+        ("The MBA tuition is Rs 50,000.", {tuition_key: 50000}),
+    )
+    for finding, lookup_values in invalid_reads:
+        STUB["handler"] = dependent_model(finding, lookup_values)
+        reset_meters()
+        result = ns["agent_core"](Q_M1)
+        trace = result["trace"]
+        check("R105", "dependent hop", finding, "MBA tuition hop unresolved, with no synthesis within three cycles",
+              (result["action"], trace["stop_reason"], trace["iterations"]),
+              result["action"] == "abstain" and trace["stop_reason"] == "dependency_unresolved"
+              and trace["iterations"] <= 3 and not trace["hops"][1]["found"])
+
+    STUB["handler"] = dependent_model("The MBA tuition is Rs 150,000.", {tuition_key: 150000})
+    reset_meters()
+    result = ns["agent_core"](Q_M1)
+    trace = result["trace"]
+    refund = (result.get("calc") or {}).get("value")
+    check("R106", "dependent hop", "M1 policy and exact MBA tuition field are established",
+          "two distinct findings with the exact field reference, then a verified Rs 75,000 calculation",
+          (trace["stop_reason"], trace["hops"][1]["evidence_ids"], refund),
+          trace["stop_reason"] == "plan_complete" and trace["iterations"] == 2
+          and trace["hops"][0]["finding"] == rate_finding
+          and "150000" in trace["hops"][1]["finding"] and trace["hops"][1]["evidence_ids"] == [tuition_key]
+          and rate_finding in trace["cycles"][1]["retrieval_query"] and refund == 75000)
+
+    for subquestions in (["Find the attendance rule"], ["Find the attendance rule?", "  find the attendance rule.  "]):
+        STUB["handler"] = dependent_model("Refunds depend on tuition.", {}, "multihop", subquestions)
+        reset_meters()
+        result = ns["agent_core"](q_m3)
+        trace = result["trace"]
+        check("R107", "planner", subquestions, "declared multi-hop plan with no distinct second step stops before synthesis",
+              (result["action"], trace["stop_reason"], trace["iterations"]),
+              result["action"] == "abstain" and trace["stop_reason"] == "incomplete_multihop_plan"
+              and trace["iterations"] == 0)
+finally:
+    ns["TOOLS"].update(original_tools)
+    STUB["handler"] = None
+
+cse_tuition = "T-FEE-B.Tech CSE|tuition_per_semester_inr"
+cse_hostel = "T-FEE-B.Tech CSE|hostel_fee_per_semester_inr"
+
+def late_payment_model(values):
+    def reply(prompt, system):
+        if system == ns["PLAN_SYS"]:
+            return dict(qtype="multihop", tools=["sparse", "table"],
+                        subquestions=["Find the late payment rule", "Find the tuition and hostel fees"], clarification="")
+        if '"sub_answer"' in prompt:
+            if "Which rule or rate applies" in prompt.split("QUESTION:")[-1][:80]:
+                return dict(found=True, sub_answer="A late fee of Rs 500 per week is charged.", evidence_ids=["D03-1.1"])
+            return dict(found=True, sub_answer="Here are the base fee amounts.", evidence_ids=list(values),
+                        lookup_values=[dict(evidence_id=key, value=value) for key, value in values.items()])
+        return dict(action="answer", answer="The total is Rs 166,000.", calculation="120000+45000+500*2",
+                    cited_ids=["D03-1.1", "T-FEE-B.Tech CSE"])
+    return reply
+
+try:
+    ns["TOOLS"]["sparse"] = ns["TOOLS"]["dense"] = lambda query: [dict(D3, field="", status="ok")]
+    for values, expected_action in (
+        ({cse_tuition: 120000}, "abstain"),
+        ({cse_tuition: 120000, cse_hostel: 45000}, "answer"),
+    ):
+        STUB["handler"] = late_payment_model(values)
+        reset_meters()
+        result = ns["agent_core"](Q4)
+        trace = result["trace"]
+        total = (result.get("calc") or {}).get("value")
+        check("R108", "dependent hop and calculator", list(values), f"{expected_action} with the requested base fields",
+              (result["action"], trace["iterations"], total),
+              result["action"] == expected_action and trace["iterations"] <= 3
+              and (total == 166000 and set(trace["hops"][1]["evidence_ids"]) == set(values)
+                   if expected_action == "answer" else total is None and trace["stop_reason"] == "dependency_unresolved"))
+finally:
+    ns["TOOLS"].update(original_tools)
+    STUB["handler"] = None
