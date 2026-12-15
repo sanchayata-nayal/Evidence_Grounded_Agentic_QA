@@ -11,7 +11,8 @@ md(r'''# Task 3: Agentic planning, tool selection and bounded multi-step reasoni
 **Control flow.**
 ```
 PLAN       planner (LLM) -> qtype, tools, <=3 sub-questions, optional clarification
-           slot rules can ask for a missing detail before any retrieval
+           ask early only when a known policy distinguishes between the possible user inputs
+           reject generic or redundant proposals and continue with the original request
            dependency rules set required subgoals for a rule plus a table amount, a penalty plus its effect on a benefit,
            or a medical attendance decision that needs dated condonation rules, documentation and exam eligibility
 hops = [required hop 1, required hop 2 (depends on hop 1), ...]          at most 3 cycles in total (2 if "unanswerable")
@@ -30,16 +31,22 @@ SYNTHESISE keep accepted source records first, fill remaining space by rank, and
 
 **Required hops.** A multi-hop plan needs at least two distinct steps. The controller also recognises dependencies from the request when the planner classifies it as factual. Each step must resolve before the next one starts. The controller checks for a passage that establishes the specific policy needed in supported rule categories. For fee and credit lookups it checks the exact programme, field and value, including when the table and text retrievers run together. A table result of `not_found` leaves the lookup unresolved. The generator receives the accepted evidence first, with interleaved retrieval results filling the rest of the ten-record budget.
 
-**Clarification after retrieval.** An unresolved step can end the run with one focused request when the evidence for that step shows why a missing user detail matters. For example, the refund rule can be known while the student's programme is still needed to look up tuition. The trace records the step, the question and the evidence that supported asking it. An unsupported request leaves the step unresolved and the normal cycle limit still applies.
+**Clarification.** A question is useful when the missing input changes which rule or amount applies. D04 §1.1 distinguishes first-year undergraduates from other hostel residents, so asking only the year can leave the curfew unresolved. The controller checks the original request before asking. It uses known policy references for an early question and asks during a dependent step only when the reader cites evidence retrieved for that step. For a refund, the rule can be resolved before the student's programme is needed to look up tuition. The trace records the question, missing input, step and supporting source IDs. If the user wants an institutional deadline, the agent retrieves the deadline and abstains within the cycle cap when it remains unavailable.
 
 **Refund calculations.** For a tuition withdrawal amount, the tool reads the refund bands in D03 §2.1 and selects a band from the time stated relative to the semester start. It validates the formula using the tuition field for the named programme. The tool records the selected rate and source IDs. It rejects a calculation when the period or programme is unresolved.
 
-**Tool contract.** Each tool takes a text query and returns evidence records `{chunk_id, doc_id, text, score}`. The table tool also returns a `status` (`ok`, `not_found`, `ambiguous_programme`, `no_programme_named`, `field_not_specified`) and uses the real row ids of the table chunks (for example `T-FEE-MBA`), so the verifier can resolve every citation. **Routing.** `table` is added by a rule when the question asks for an amount, credits or duration. `sparse` suits exact terms and numbers, `dense` suits paraphrase. **Slot rules** are four hand written checks (hostel curfew needs a year of study, "penalty" needs a violation or policy, "credits" needs a programme, "deadline" needs what it is for). They exist because the planner LLM missed these cases, and they are a limitation: a rule list does not generalise to new topics.''')
+**Tool contract.** Each tool takes a text query and returns evidence records `{chunk_id, doc_id, text, score}`. The table tool also returns a `status` (`ok`, `not_found`, `ambiguous_programme`, `no_programme_named`, `field_not_specified`) and uses the real row IDs of the table chunks (for example `T-FEE-MBA`), so the verifier can resolve every citation. **Routing.** The controller adds `table` for amount, credit or duration lookups. Use `sparse` for exact terms and numbers and `dense` for paraphrases.''')
 
 lib(r'''COLMAP = [("fee", "tuition_per_semester_inr", r"tuition"), ("fee", "hostel_fee_per_semester_inr", r"hostel"), ("fee", "mess_per_month_inr", r"\bmess"), ("fee", "caution_deposit_inr", r"caution|deposit"),
           ("cred", "total_credits", r"credit"), ("cred", "max_duration_semesters", r"\b(maximum|max|longest|at most)\b"), ("cred", "duration_semesters", r"duration|semesters|how long")]
 TABLE_TRIGGER = (r"tuition|hostel|\bmess|caution|deposit|credit|semesters|duration", r"fee|cost|pay|charge|how much|total|credit|duration|semesters|refund")
 TABLES = {"fee": ("T-FEE", fee), "cred": ("T-CRED", cred)}
+STATED_BTECH_BRANCH = re.compile(
+    r"(?i:\bb\.?\s?tech)(?:\s*\([a-zA-Z][a-zA-Z -]+\)"
+    r"|\s+(?i:in)\s+(?!(?i:year|semester|(?:first|second|third|fourth|fifth)[- ]year)\b)[a-zA-Z-]+(?: [a-zA-Z-]+){0,2}"
+    r"|\s+(?!(?i:programme|program|degree|course|students?|fees?|tuition|credits?|duration|branch)\b)"
+    r"[A-Z][A-Za-z-]+(?: [A-Z][A-Za-z-]+)*(?=\s*[?.!]*$))"
+)
 
 def _rec(tab, prog, col, val, status="ok"):
     pre, df = TABLES[tab]
@@ -54,9 +61,14 @@ def table_columns(question):
         cols = [col for col in cols if col != ("cred", "duration_semesters")]
     return cols
 
+def unlisted_btech_branch(question):
+    """An explicit branch outside the table is different from an unspecified branch."""
+    return any(not resolve_programmes(label[0])[0] for label in STATED_BTECH_BRANCH.finditer(question))
+
 def required_lookup_ids(question, programme_context=None):
-    programmes, unknown, _ = resolve_programmes(programme_context or question)
-    if unknown:
+    context = programme_context or question
+    programmes, unknown, _ = resolve_programmes(context)
+    if unknown or unlisted_btech_branch(context):
         return []
     return [f"{TABLES[table][0]}-{programme}|{field}" for table, field in table_columns(question) for programme in programmes]
 
@@ -64,7 +76,7 @@ def named_table_request(question, programme_context):
     """Recognise a requested table value, including one for an unavailable programme."""
     programmes, unknown, _ = resolve_programmes(programme_context)
     columns = table_columns(question)
-    if not (programmes or unknown) or not columns:
+    if not (programmes or unknown or unlisted_btech_branch(programme_context)) or not columns:
         return False
     if re.search(r"\b(?:deadline|due date|eligibility|procedure|process|waiver|percentage)\b", question, re.I):
         return False
@@ -128,12 +140,6 @@ def run_tool(name, q, flags):
         c["text"], f = sanitise(c["text"]); flags += [(c["chunk_id"], x) for x in f]
     return res
 
-SLOT_RULES = [
- (r"\b(back|return)\b.*\bhostel|hostel curfew|\bcurfew\b", r"first[- ]year|second|third|fourth|\b[1-4](st|nd|rd|th)\b|\byear\b|\bUG\b|undergrad", "Which year of study are you in?"),
- (r"\b(penalty|penalties|punishment)\b", r"offen|misconduct|plagiar|cheat|late fee|library|exam|attendance|hostel|damage|malpractice|integrity|overdue|fine for", "Which violation or policy do you mean (for example academic integrity, a late fee, hostel damage)?"),
- (r"\bhow many credits\b|\bcredits? (do|are|is|required|needed)\b", r"b\.?\s?tech|m\.?\s?tech|mba|\bcse\b|\bece\b|mech|programme|program|ph\.?d|civil|mca|bba", "Which programme are you asking about?"),
- (r"\bdeadline\b|\bdue date\b", r"fee|exam|re-?evaluation|make-?up|leave|scholarship|application|instalment|semester|result", "Which deadline do you mean (fee payment, re-evaluation, make-up exam, leave application, ...)?"),
-]
 RULE_WORDS = r"refund|withdraw|late|penalt|waiver|waive|discount|percent|%|instalment"
 STATUS_WORDS = r"scholar|hosteller|probation|merit"
 EVENT_WORDS = r"guilty|offen[cs]e|misconduct|plagiaris|malpractice|backlog|violation|caught"
@@ -182,14 +188,9 @@ def chain_template(q):
                 dict(sub=f"How does that consequence affect the person's status or benefit? {q}", tools=text_tools)]
     return None
 
-def slot_check(q):
-    for trig, present, ask in SLOT_RULES:
-        if re.search(trig, q, re.I) and not re.search(present, q, re.I): return ask
-    return ""
-
 PLAN_SYS = ("You are the planner of a question answering agent for NIT university regulations (exams, attendance, fees, refunds, hostel, scholarships, integrity, leave, probation, library). "
  "Return JSON: {\"qtype\": \"factual\"|\"multihop\"|\"ambiguous\"|\"unanswerable\", \"tools\": subset of [\"sparse\",\"dense\",\"table\"], \"subquestions\": [1-3 short sub-questions in dependency order], \"clarification\": string}. "
- "ambiguous = the question lacks information needed to choose ONE answer, e.g. which fee, which programme, which year of study, which kind of extension, which deadline, or any user attribute that the rules depend on but the question does not state: set qtype to ambiguous, put one clarifying question in clarification and no subquestions. For all other qtypes clarification must be an empty string. "
+ "ambiguous = the user has omitted a choice or circumstance that changes the answer, for example which fee or programme, or whether they are a first-year undergraduate. Ask one focused question in clarification and use no subquestions. Look up policy values and deadlines. For all other qtypes clarification must be empty. "
  "multihop = needs facts from at least two documents, or a rule (percentage, rate, penalty) plus an amount from the fee/credit table that must be combined into a final number; give 2-3 sub-questions where later ones depend on earlier answers and every sub-question can be answered from the documents. "
  "unanswerable = clearly not about NIT academic rules, fees, hostel or library (general knowledge, people, placements). factual = one rule lookup (one sub-question). "
  "'table' gives programme fee and credit numbers; 'sparse' is best for exact terms and numbers; 'dense' for paraphrased wording.")
@@ -291,7 +292,7 @@ def step_read(subq, evid, prior, lookup_ids=None, user_question=None, requiremen
         lookup_instructions += " Copy a passage that directly answers this hop from its current evidence and cite its ID. "
     r = llm(pr + lookup_instructions + f"Return JSON: {fmt}" + "}. "
             "When found is true, give a nonempty finding supported by the named evidence IDs. Copy enough of the specific evidence wording or value to identify the finding. "
-            "Set needs_clarification to true only if the current evidence shows that the step depends on a specific user detail absent from the original request. In that case set found to false, ask one focused question, and cite the current evidence that shows why the detail is needed. "
+            "Set needs_clarification to true only if the current evidence shows that the step depends on a specific user detail absent from the original request. In that case set found to false, ask one focused question, and cite the current evidence that shows why the detail is needed. Ask when a student did something if that changes the result. Retrieve the policy deadline or amount from evidence. "
             "If the evidence itself is missing, leave needs_clarification false. Do not ask about an older rule a newer document supersedes.", STEP_SYS, 300)
     answer = r["sub_answer"].strip() if isinstance(r.get("sub_answer"), str) else ""
     cited_ids = set(as_list(r.get("evidence_ids"))).intersection(records)
@@ -330,57 +331,169 @@ def step_read(subq, evid, prior, lookup_ids=None, user_question=None, requiremen
                 needs_clar=as_bool(r.get("needs_clarification")), clar=as_str(r.get("clarification")).strip())
 
 
-PROGRAMME_DETAIL = r"\b(?:program(?:me)?s?|degree|major|branch(?:es)?|course of study|speciali[sz]ation)\b"
+FIRST_YEAR = r"(?:first|1st)[- ]year"
+UG_LEVEL = r"(?:undergrad(?:uate)?|ug|bachelor'?s)"
+CURFEW = r"\bcurfew\b|\b(?:back|return(?:ing)?) (?:in|to|at) (?:(?:the|my) )?hostel\b"
+PROG_TAIL = r"(?: (?:are you (?:enrolled in|in|asking about|studying|pursuing)|do you (?:mean|study)|you (?:are (?:enrolled )?in|study)))?"
+
+CLARIFICATION_QUESTIONS = {
+    "curfew_group": ("Are you a first-year undergraduate?", rf"(?:are you|whether you are|if you are) (?:a )?{FIRST_YEAR} {UG_LEVEL}(?: student)?"),
+    "study_level": ("Are you an undergraduate?", rf"(?:are you|whether you are|if you are) (?:an? )?{UG_LEVEL}(?: student)?|(?:which|what) (?:is your )?(?:level of study|study level)"),
+    "study_year": ("Are you in your first year?", rf"(?:are you|whether you are|if you are) in (?:your |the )?{FIRST_YEAR}|(?:which|what) year(?: of study)? (?:are you in|you are in)"),
+    "programme": ("Which programme are you enrolled in?", rf"(?:which|what) (?:is your )?(?:program(?:me)?(?: of study)?|degree|course of study){PROG_TAIL}|your (?:program(?:me)?|degree)"),
+    "branch": ("Which B.Tech branch are you in?", rf"(?:which|what) (?:(?:b\.?\s?tech )?branch|branch of b\.?\s?tech){PROG_TAIL}"),
+    "fee_type": ("Which fee do you mean?", r"(?:which|what) (?:fee(?: type)?|type of fee)(?: (?:do you mean|are you asking about|you mean))?"),
+    "fee_and_programme": ("Which fee and programme are you asking about?", r"(?:which|what) fee and (?:which |what )?program(?:me)?(?: (?:are you asking about|do you mean|you mean))?"),
+    "deadline_topic": ("Which deadline do you mean?", r"(?:which|what) (?:deadline|due date)(?: (?:do you mean|are you asking about|you mean))?|what is the deadline for"),
+    "penalty_topic": ("Which violation do you mean?", r"(?:which|what) (?:violation|offen[cs]e|penalty|policy)(?: (?:do you mean|are you asking about|you mean))?|what is the penalty for"),
+    "extension_topic": ("What kind of extension do you need?", r"(?:which|what) (?:(?:kind|type) of )?extension(?: (?:do you (?:need|mean)|are you (?:asking about|requesting)|you need))?"),
+    "application_topic": ("What are you applying for?", r"what (?:are you applying for|you are applying for)|which application(?: (?:do you mean|are you asking about))?"),
+    "refund_item": ("Which payment are you asking about getting refunded?", r"(?:which|what) (?:payment|fee|deposit|refund)(?: (?:are you (?:asking about(?: getting refunded)?|requesting)|do you mean|you mean))?"),
+    "withdrawal_timing": ("When did you withdraw relative to the semester start?", r"when (?:did you withdraw|you withdrew)(?: relative to (?:the )?(?:start of (?:the )?semester|semester start))?|how many days after (?:the )?semester start(?:ed)? did you withdraw"),
+    "certificate_delay": ("How many working days after you returned did you submit the medical certificate?", r"(?:when (?:did you submit|you submitted)|how many working days after (?:you returned|returning) did you submit) (?:your |the )?medical certificate"),
+    "semester_start": ("When did your semester start?", r"when (?:did (?:your|the) semester (?:start|begin)|(?:your|the) semester (?:started|began))|what (?:is|was) (?:your|the) semester start date"),
+}
+TOPIC_CLARIFICATIONS = {
+    "deadline_topic": (r"(?:(?:when|what) (?:is|was) )?(?:the )?(?:deadline|due date)", ("D02-2.1", "D03-1.1", "D07-1.1")),
+    "penalty_topic": (r"(?:(?:what (?:is|are)|what's) )?(?:the )?(?:penalt(?:y|ies)|punishment)", ("D06-2.1", "D03-1.1", "D04-4.1")),
+    "extension_topic": (r"(?:can|may|could) (?:i|we) (?:get|request|apply for) (?:an|a) extension", ("D03-4.1", "D07-3.1")),
+    "application_topic": (r"how (?:many days|long) (?:do i have|is allowed) to apply", ("D02-2.1", "D02-3.1", "D07-3.1")),
+    "refund_item": (r"how much (?:money )?(?:will|can|do) (?:i|we) get back|(?:can|do) i get a refund", ("D03-2.1", "D03-2.2")),
+}
+CURFEW_DETAILS = {"curfew_group", "study_level", "study_year"}
+TABLE_DETAILS = {"programme", "branch", "fee_type", "fee_and_programme"}
 PER_PROGRAMME = r"\b(?:each|per|by|depending on the)\s+program(?:me)?s?\b"
-STUDY_YEAR = r"\b(?:(?:first|second|third|fourth|fifth|[1-5](?:st|nd|rd|th))[- ]year|year\s+[1-5])\b"
-YEAR_REQUEST = STUDY_YEAR + r"|\b(?:year of study|(?:which|what) year)\b"
-STUDY_LEVEL = r"\b(?:undergrad(?:uate)?|postgrad(?:uate)?|ug|pg)\b"
-REQUEST_WORDS = set("you your please could would tell let know provide give specify clarify confirm detail information context more about need asking enrolled mean".split())
 
-def clarification_sources(question, subquestion, request, cited_current, table_only=False):
-    """Return current evidence that supports asking for the named user detail."""
-    if not cited_current or not asks_for_detail(request) or not is_fact_free_reply(request) or len(reply_units(request)) != 1:
-        return []
-    if re.search(r"\b(?:more|additional|further)\s+(?:details?|information|context)\b", request, re.I):
-        return []
-    detail = set(toks(request)) - REQUEST_WORDS
-    if not detail or detail == set(toks(question)) - REQUEST_WORDS:
-        return []
-    topic = set(toks(question + " " + subquestion)) - REQUEST_WORDS
+def clarification_columns(question, subquestion=""):
+    return table_columns(question) or table_columns(subquestion) or [(t, f) for t, f, _ in COLMAP if t == "fee"]
 
-    if re.search(PROGRAMME_DETAIL, request, re.I):
-        known, unknown, _ = resolve_programmes(question)
-        if known or unknown:
-            return []
-        cols = table_columns(question) or table_columns(subquestion)
-        if not cols and re.search(r"\bfees?\b", question + " " + subquestion, re.I):
-            cols = [(table, field) for table, field, _ in COLMAP if table == "fee"]
-        targets = {(TABLES[table][0], field) for table, field in cols}
-        table_docs = {doc for doc, _ in targets}
-        field_patterns = [pattern for table, field, pattern in COLMAP if (table, field) in cols]
-        sources = []
-        for c in cited_current:
-            field = c.get("field")
-            lookup_row = (c["doc_id"], field) in targets or (c["doc_id"] in table_docs and not field)
-            policy = re.search(PER_PROGRAMME, c["text"], re.I) and any(
-                re.search(pattern, c["text"], re.I) for pattern in field_patterns)
-            if lookup_row or policy:
-                sources.append(ekey(c).rstrip("|"))
-        return sources
+def curfew_detail(question, programmes, generic):
+    """The early curfew applies only when both the year and level conditions hold."""
+    if re.search(r"\b(?:all|both|each|different) (?:groups|students|years|curfews)\b", question, re.I):
+        return ""
+    if re.search(r"\b(?:not (?:in (?:my|the) )?(?:a |an )?(?:first[- ]year|undergrad\w*|ug)|"
+                 r"(?:second|third|fourth|fifth|[2-5](?:nd|rd|th))[- ]year|year [2-5]|"
+                 r"postgrad\w*|pg|master'?s|doctoral|ph\.?d|senior)\b", question, re.I):
+        return ""
+    if any(p in ("MBA", "M.Tech") for p in programmes):
+        return ""
+    first = bool(re.search(rf"\b{FIRST_YEAR}\b|\byear 1\b", question, re.I))
+    undergraduate = generic or any(p.startswith("B.Tech") for p in programmes) or bool(re.search(rf"\b{UG_LEVEL}\b", question, re.I))
+    if first:
+        return "" if undergraduate else "study_level"
+    return "study_year" if undergraduate else "curfew_group"
 
-    # The rule-and-table template already names the field. A missing programme can block that lookup.
-    if table_only:
+def missing_user_detail(question, subquestion="", requirement=None, table_only=False):
+    """Identify the input that could change this step's answer."""
+    programmes, unknown, generic = resolve_programmes(question)
+    if not table_only:
+        if requirement == "withdrawal_rate":
+            return "" if withdrawal_periods(question) else "withdrawal_timing"
+        if requirement == "condonation":
+            return "" if SEMESTER_START.search(question) else "semester_start"
+        certificate_case = re.search(r"\bmedical[- ]certificate\b", question, re.I) and re.search(
+            r"\b(?:on time|in time|too late|still (?:be )?accept\w*|valid|can (?:my|the|a) certificate)\b", question, re.I)
+        if requirement == "certificate" or certificate_case:
+            delay_given = re.search(rf"\b{COUNT}\s+{DAY_COUNT}\s+(?:after|from)\b", question, re.I)
+            return "certificate_delay" if not delay_given else ""
+        if requirement:
+            return ""
+        if re.search(CURFEW, question, re.I):
+            return curfew_detail(question, programmes, generic)
+        plain_question = " ".join(question.rstrip("?!. ").split())
+        for detail, (pattern, _) in TOPIC_CLARIFICATIONS.items():
+            if re.fullmatch(pattern, plain_question, re.I):
+                return detail
+        fee_question = re.fullmatch(r"(?:what (?:is|are)|what's|how much (?:is|are)) (?:the )?fees?(?: for (.+))?",
+                                    plain_question, re.I)
+        if fee_question and (not fee_question[1] or programmes or generic) and not table_columns(question):
+            if unknown or unlisted_btech_branch(question):
+                return ""
+            if programmes or generic:
+                return "fee_type"
+            return "fee_and_programme"
+
+    if programmes or unknown or unlisted_btech_branch(question):
+        return ""
+    columns = table_columns(question) or table_columns(subquestion)
+    table_request = table_only or (
+        columns and (asks_for_money(question) or re.search(r"\b(?:how (?:many|long)|what (?:is|are))\b", question, re.I)
+                     and any(t == "cred" for t, _ in columns))
+        and not re.search(r"\b(?:deadline|due date|policy|conditions?|eligibility|percentage)\b", question, re.I)
+    )
+    if not table_request:
+        return ""
+    for table, column in columns:
+        _, data = TABLES[table]
+        choices = data[data.programme.str.startswith("B.Tech")] if generic else data
+        if choices[column].nunique() > 1:
+            return "branch" if generic else "programme"
+    return ""
+
+def matches_clarification(detail, request):
+    """Accept one request for the missing input, using a whole-question match."""
+    if not detail or not asks_for_detail(request) or not is_fact_free_reply(request) or len(reply_units(request)) != 1:
+        return False
+    wording = " ".join(request.strip().rstrip("?.!").split())
+    wording = re.sub(r"^(?:please )?(?:(?:could|can|would) you (?:please )?)?(?:tell me|specify|confirm|clarify) ", "", wording, flags=re.I)
+    return bool(re.fullmatch(CLARIFICATION_QUESTIONS[detail][1], wording, re.I))
+
+def slot_check(question, detail=None):
+    detail = missing_user_detail(question) if detail is None else detail
+    if detail in CURFEW_DETAILS or detail in TOPIC_CLARIFICATIONS or detail in TABLE_DETAILS:
+        return CLARIFICATION_QUESTIONS[detail][0]
+    return ""
+
+def clarification_sources(detail, question, subquestion, evidence):
+    """Return records showing why the requested choice or circumstance matters."""
+    records = {ekey(c).rstrip("|"): c for c in evidence if c.get("status", "ok") == "ok"}
+    if detail in CURFEW_DETAILS:
+        return [key for key, c in records.items() if re.search(rf"\bcurfew\b[^.]*\b{FIRST_YEAR} {UG_LEVEL}\b[^.]*\bother students\b", c["text"], re.I)
+                and len({value for value, unit in quantities(c["text"]) if unit == "time"}) >= 2]
+    if detail in TOPIC_CLARIFICATIONS:
+        _, alternatives = TOPIC_CLARIFICATIONS[detail]
+        present = [key for key in alternatives if key in records]
+        return present if len(present) >= 2 else []
+    if detail in {"fee_type", "fee_and_programme"}:
+        return [key for key, c in records.items() if not c.get("field")
+                and (c["doc_id"] == "T-FEE" or re.search(r"\bfee schedule\b", c["text"], re.I))
+                and re.search(r"\btuition\b", c["text"], re.I) and re.search(r"\bhostel\b", c["text"], re.I)]
+    if detail in {"programme", "branch"}:
+        columns = clarification_columns(question, subquestion)
+        targets = {(TABLES[table][0], field) for table, field in columns}
+        docs = {doc for doc, _ in targets}
+        field_patterns = [pattern for table, field, pattern in COLMAP if (table, field) in columns]
+        return [key for key, c in records.items()
+                if (c["doc_id"], c.get("field")) in targets or (c["doc_id"] in docs and not c.get("field"))
+                or (re.search(PER_PROGRAMME, c["text"], re.I)
+                    and any(re.search(pattern, c["text"], re.I) for pattern in field_patterns))]
+    if detail == "withdrawal_timing":
+        return [key for key, c in records.items() if WITHDRAWAL_POLICY.search(c["text"])]
+    if detail == "certificate_delay":
+        return [key for key, c in records.items() if re.search(POLICY_PASSAGES["certificate"], c["text"], re.I)]
+    if detail == "semester_start":
+        return [key for key, c in records.items() if SEMESTER_START.search(c["text"]) and re.search(r"\bsupersedes\b", c["text"], re.I)]
+    return []
+
+def early_clarification_sources(question, detail):
+    """Known policy references for an early slot check, with no retrieval call."""
+    if detail in CURFEW_DETAILS:
+        keys = ["D04-1.1"]
+    elif detail in TOPIC_CLARIFICATIONS:
+        _, keys = TOPIC_CLARIFICATIONS[detail]
+    elif detail in {"fee_type", "fee_and_programme"}:
+        keys = ["D03-5.1"]
+    elif detail in {"programme", "branch"}:
+        keys = ["D03-5.1"]
+        for table, field in clarification_columns(question):
+            prefix, data = TABLES[table]
+            if detail == "branch":
+                data = data[data.programme.str.startswith("B.Tech")]
+            keys.extend(f"{prefix}-{p}" for p in data.drop_duplicates(field).programme.iloc[:2])
+    else:
         return []
-    asked = [given for phrase, given in ((YEAR_REQUEST, STUDY_YEAR), (STUDY_LEVEL, STUDY_LEVEL))
-             if re.search(phrase, request, re.I)]
-    if asked and all(re.search(given, question, re.I) for given in asked):
-        return []
-    sources = []
-    for c in cited_current:
-        words = set(toks(c["text"]))
-        if words.intersection(detail) and words.intersection(topic):
-            sources.append(ekey(c).rstrip("|"))
-    return sources
+    references = [chunk(CHUNK_IDS[key]) for key in dict.fromkeys(keys) if key in CHUNK_IDS]
+    return clarification_sources(detail, question, "", references)
 ''')
 
 lib(r'''import ast, operator as _op
@@ -667,7 +780,7 @@ def run_calculation(expr, question, evid):
     rec.update(status="ok", value=int(val) if float(val).is_integer() else round(val, 2), readings=[dict(operand=o, unit=dict(p[0]), field=p[1], source=p[2]) for o, p in zip(ops, best)],
                sources={str(o): [p[2]] for o, p in zip(ops, best)}); return rec
 
-FMT_CALC = ('Return JSON: {"answer": string, "cited_ids": [string], "action": "answer"|"clarify"|"abstain", "calculation": string}. '
+FMT_CALC = ('Return JSON: {"answer": string, "cited_ids": [string], "action": "answer"|"abstain", "calculation": string}. '
             'In "calculation" put ONE arithmetic expression (digits and + - * / ( ) only, e.g. 150000*0.5) that gives the final amount requested, using values from the evidence or the question. '
             'For tuition withdrawal, apply the rate for the stated timing and programme. Enter "0" if the policy gives no tuition refund. '
             'State the final payable total or tuition refund with currency in the answer itself. Leave calculation empty for other lookups or non-answers.')
@@ -677,7 +790,11 @@ def generate(q, evid, prior=(), feedback="", strict=False, calc=False):
     sysm = SYS + (" Be strict: include only statements that are directly stated in the evidence (or simple arithmetic on it); otherwise abstain." if strict else "")
     r = llm(build_prompt(q, evid, extra, FMT_CALC if calc else None), sysm, 400)
     act = r.get("action") if r.get("action") in ACTIONS else ("abstain" if not r else "answer")
-    ans = as_str(r.get("answer")); expr = as_str(r.get("calculation")) if calc and act == "answer" else ""; crec = None
+    ans = as_str(r.get("answer"))
+    # Clarification is decided before synthesis by the planner or the unresolved hop.
+    if act == "clarify" or (asks_for_detail(ans) and is_fact_free_reply(ans) and len(reply_units(ans)) == 1):
+        return dict(answer=NO_HOP_ANSWER, action="abstain", cited=[], calc=None, rejected_clarification=ans)
+    expr = as_str(r.get("calculation")) if calc and act == "answer" else ""; crec = None
     if expr.strip() == "0" or (re.search(r"\d", expr) and re.search(r"[-+*/%]", expr)):
         crec = call_tool("calculator", run_calculation, expr, q, evid)
         if crec["status"] == "ok" and crec["value"] in rs_amounts(ans) and not shown_calculation(ans, crec):
@@ -693,6 +810,27 @@ lib(r'''def agent_core(q, planner=True, tools=("sparse", "dense", "table"), max_
     trace = dict(query=q, cycles=[], sanitiser_flags=[], notes=[], hops=[], generator_evidence=[], generator_findings=[])
     named_lookup = named_table_request(q, q)
     plan = plan_query(q) if planner else dict(qtype="factual", tools=list(tools), subquestions=[q], clarification="", source="fixed routing (planner, slot rules and dependency templates disabled)")
+    trace["plan"] = plan
+    chain = chain_template(q) if planner else None
+    if planner:
+        proposed = plan["clarification"].strip()
+        detail = missing_user_detail(q) if not chain else ""
+        default_request = slot_check(q, detail)
+        proposal_valid = matches_clarification(detail, proposed)
+        ask = default_request or (proposed if proposal_valid else "")
+        sources = early_clarification_sources(q, detail) if ask else []
+        if proposed or ask:
+            trace["early_clarification"] = dict(proposed_question=proposed, missing_input=detail or None,
+                                                proposal_accepted=bool(proposal_valid and sources),
+                                                deferred_to_hops=bool(proposed and chain), supporting_ids=sources)
+        if sources:
+            trace.update(stop_reason="clarification_requested" if proposal_valid else "clarification_slot_rule",
+                         iterations=0, clarification_question=ask, clarification_input=detail, clarification_hop=None,
+                         clarification_evidence_ids=sources)
+            return dict(answer=ask, action="clarify", cited=[], evidence=[], trace=trace, calc=None)
+        if plan["qtype"] == "ambiguous" or (plan["qtype"] == "factual" and proposed):
+            plan.update(planner_qtype=plan["qtype"], qtype="factual", subquestions=[q],
+                        source=plan["source"] + " + continue after clarification check")
     distinct_steps = {}
     for subquestion in plan["subquestions"]:
         key = " ".join(subquestion.strip().rstrip("?.!").casefold().split())
@@ -705,16 +843,13 @@ lib(r'''def agent_core(q, planner=True, tools=("sparse", "dense", "table"), max_
         plan["tools"].append("table")
     if not [t for t in plan["tools"] if t != "table"]: plan["tools"] += [t for t in ("sparse", "dense") if t in tools]
     incomplete_plan = plan["qtype"] == "multihop" and len(plan["subquestions"]) < 2
-    may_fill_plan = planner and not incomplete_plan and not (plan["qtype"] == "ambiguous" and plan["clarification"].strip())
-    chain = chain_template(q) if may_fill_plan else None
+    if incomplete_plan:
+        chain = None
     if chain:
-        plan.update(planner_qtype=plan["qtype"], subquestions=[h["sub"] for h in chain],
+        plan.setdefault("planner_qtype", plan["qtype"])
+        plan.update(subquestions=[h["sub"] for h in chain],
                     hop_tools=[h["tools"] for h in chain], qtype="multihop",
                     source=plan["source"] + " + dependency template")
-    trace["plan"] = plan; ask = slot_check(q) if planner else ""
-    if planner and (ask or (plan["qtype"] in ("ambiguous", "factual") and plan["clarification"].strip())):
-        trace.update(stop_reason="clarification_slot_rule" if ask else "clarification_requested", iterations=0)
-        return dict(answer=ask or plan["clarification"], action="clarify", cited=[], evidence=[], trace=trace, calc=None)
     if incomplete_plan:
         trace.update(stop_reason="incomplete_multihop_plan", iterations=0)
         trace["notes"].append("A multi-hop answer requires at least two distinct, nonempty sub-questions.")
@@ -730,8 +865,10 @@ lib(r'''def agent_core(q, planner=True, tools=("sparse", "dense", "table"), max_
         base = [t for t in (h["tools"] or plan["tools"]) if t in tools] or [t for t in plan["tools"] if t in tools]; cyc_tools = list(base)
         if h["attempts"] > 0: cyc_tools += [t for t in ("sparse", "dense") if t in tools and t not in cyc_tools]
         lookup_question = q if len(hops) == 1 or h["requirement"] == "table" else h["subquestion"]
-        lookup = (h["requirement"] == "table" or base == ["table"]
-                  or (not h["requirement"] and named_table_request(lookup_question, q)))
+        table_only = h["requirement"] == "table" or base == ["table"]
+        detail = missing_user_detail(q, h["subquestion"], h["requirement"], table_only=table_only)
+        lookup = (table_only or (not h["requirement"] and named_table_request(lookup_question, q))
+                  or (len(hops) == 1 and detail in TABLE_DETAILS))
         lookup_ids = required_lookup_ids(lookup_question, q) if lookup else None
         lists, used = [], []
         for t in cyc_tools:
@@ -752,10 +889,11 @@ lib(r'''def agent_core(q, planner=True, tools=("sparse", "dense", "table"), max_
         prior = [x["finding"] for x in hops[:i]]
         step = step_read(h["subquestion"], read_ev, prior, lookup_ids, user_question=q,
                          requirement=h["requirement"], dependent=len(hops) > 1)
+        needs_input = detail and clarification_sources(detail, q, h["subquestion"], read_ev)
         repeated_finding = any(toks(candidate) == toks(finding) for candidate in (step["finding"], step["sub_answer"])
                                if candidate for finding in prior)
         h["attempts"] += 1
-        h["found"] = step["found"] and not repeated_finding
+        h["found"] = step["found"] and not repeated_finding and not needs_input
         h["finding"] = step["finding"] if h["found"] else ""
         h["evidence_ids"] = step["evidence_ids"] if h["found"] else []
         if h["found"]:
@@ -764,6 +902,8 @@ lib(r'''def agent_core(q, planner=True, tools=("sparse", "dense", "table"), max_
                 accepted.setdefault(cid, records[cid])
         if repeated_finding:
             step["missing"] = "A distinct finding that answers this step instead of repeating an earlier finding."
+        elif needs_input:
+            step["missing"] = "A user input is needed for this step. " + CLARIFICATION_QUESTIONS[detail][0]
         elif not h["found"] and not step["missing"]:
             step["missing"] = "A nonempty finding supported by evidence from this hop."
         trace["cycles"].append(dict(cycle=cyc, hop=h["hop"], required=h["required"], depends_on=h["depends_on"], attempt=h["attempts"], subquestion=h["subquestion"], requirement=h["requirement"], retrieval_query=rq, tools=used,
@@ -771,13 +911,15 @@ lib(r'''def agent_core(q, planner=True, tools=("sparse", "dense", "table"), max_
                                     finding=h["finding"], finding_evidence_ids=h["evidence_ids"], required_lookup_ids=lookup_ids))
         if step["needs_clar"]:
             cited_current = [c for c in per_hop[i] if ekey(c).rstrip("|") in step["clarification_evidence_ids"]]
-            sources = [] if h["found"] else clarification_sources(
-                q, h["subquestion"], step["clar"], cited_current, table_only=lookup_ids is not None)
-            trace["cycles"][-1]["clarification"] = dict(question=step["clar"], cited_ids=step["clarification_evidence_ids"],
+            valid_request = not h["found"] and matches_clarification(detail, step["clar"])
+            sources = clarification_sources(detail, q, h["subquestion"], cited_current) if valid_request else []
+            trace["cycles"][-1]["clarification"] = dict(question=step["clar"], missing_input=detail or None,
+                                                       cited_ids=step["clarification_evidence_ids"],
                                                        supporting_ids=sources, accepted=bool(sources))
             if sources:
                 trace.update(stop_reason="clarification_after_evidence", iterations=len(trace["cycles"]), hops=hops,
-                             clarification_hop=h["hop"], clarification_evidence_ids=sources)
+                             clarification_question=step["clar"], clarification_input=detail, clarification_hop=h["hop"],
+                             clarification_evidence_ids=sources)
                 return dict(answer=step["clar"], action="clarify", cited=[], evidence=read_ev, trace=trace, calc=None)
         if h["found"]: i += 1
         if i == len(hops): break
@@ -796,6 +938,8 @@ lib(r'''def agent_core(q, planner=True, tools=("sparse", "dense", "table"), max_
     trace.update(stop_reason="plan_complete", generator_evidence=[ekey(c).rstrip("|") for c in final_ev],
                  generator_findings=findings)
     g = generate(q, final_ev, findings, calc=True)
+    if "rejected_clarification" in g:
+        trace.update(stop_reason="clarification_rejected_at_synthesis", rejected_synthesis_question=g.pop("rejected_clarification"))
     g.update(evidence=final_ev, trace=trace); return g
 
 def show_trace(q, r):
@@ -811,6 +955,9 @@ def show_trace(q, r):
         if clarification := c.get("clarification"):
             print(f"    clarification accepted={clarification['accepted']}: {clarification['question']!r} | supporting evidence: {clarification['supporting_ids']}")
     for note in t["notes"]: print("PLAN NOTE:", note)
+    if t.get("clarification_question"):
+        print("CLARIFICATION:", t["clarification_question"], "| missing input:", t["clarification_input"],
+              "| hop:", t["clarification_hop"], "| policy references:", t["clarification_evidence_ids"])
     print("ITERATIONS:", t["iterations"], "| STOP:", t["stop_reason"], "| evidence sent to generator:", t.get("generator_evidence"), "| sanitiser removed:", t["sanitiser_flags"][:2])
     print("ANSWER:", r["action"], "|", r["answer"][:260], "| calc:", r.get("calc") and (r["calc"].get("status"), r["calc"].get("value")))
 ''')
@@ -840,4 +987,4 @@ display(Markdown(f"""**Observed in this run.** {len(DEMO)} complete traces are p
 
 **Where planning helps and where it costs.** Planning helps for questions that need a table value and a rule, and for questions that must be clarified before any retrieval. It adds LLM calls (planner, one reader call per hop, synthesis), which a single RAG call does not need for a single fact lookup. The slot rules and the planner can misroute a question, and a wrong route gives a wrong behaviour.
 
-**Limitations.** The small model still plans queries outside the policy dependencies recognised by the controller. Those plans can miss a required step. The passage checks use the wording of this corpus, and retrieval must surface the relevant sections within the cycle cap. The clarification check can also miss implied conditions. **Improvement.** Test the router and these checks on held-out wording and revised policies with human-reviewed decisions."""))''')
+**Limitations.** The small model still plans queries outside the policy dependencies recognised by the controller. Those plans can miss a required step. The passage and clarification checks cover the wording and decision inputs of this corpus. They may miss a new policy condition or unfamiliar phrasing. Retrieval must still surface the relevant sections within the cycle cap. **Improvement.** Test the router and these checks on held-out wording and revised policies with human-reviewed decisions."""))''')

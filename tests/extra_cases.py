@@ -951,17 +951,18 @@ for answer, sources, expected in (
 
 # Issue 2 follow-up: check required subgoals and the evidence in the actual synthesis prompt.
 def controller_probe(question, subs, sparse, dense=None, read=None, kind="factual",
-                     tools=("sparse", "dense", "table"), answer="Fixture synthesis.", expression=""):
+                     tools=("sparse", "dense", "table"), answer="Fixture synthesis.", expression="",
+                     proposal="", planner=True, generated_action="answer"):
     generated = []
 
     def model(prompt, system):
         if system == ns["PLAN_SYS"]:
-            return dict(qtype=kind, tools=list(tools), subquestions=subs, clarification="")
+            return dict(qtype=kind, tools=list(tools), subquestions=subs, clarification=proposal)
         if system == ns["STEP_SYS"]:
             reply = read(prompt) if read else None
             return reply if reply is not None else reader_fixture(prompt)
         generated.append(prompt)
-        return dict(action="answer", answer=answer, calculation=expression, cited_ids=[])
+        return dict(action=generated_action, answer=answer, calculation=expression, cited_ids=[])
 
     def results(provider, query):
         return [dict(corpus_record(hit) if isinstance(hit, str) else hit, field="", status="ok")
@@ -974,7 +975,7 @@ def controller_probe(question, subs, sparse, dense=None, read=None, kind="factua
         ns["TOOLS"]["dense"] = lambda rq: results(dense, rq) if dense else []
         STUB["handler"] = model
         reset_meters()
-        result = ns["agent_core"](question, tools=tools)
+        result = ns["agent_core"](question, planner=planner, tools=tools)
         return result, generated
     finally:
         ns["TOOLS"].update(previous_tools)
@@ -1161,3 +1162,204 @@ check("R145", "synthesis cap", "12 accepted evidence records from three dependen
       (trace["stop_reason"], trace["iterations"], len(synthesis)),
       result["action"] == "abstain" and trace["stop_reason"] == "synthesis_evidence_limit"
       and trace["iterations"] == 3 and all(h["found"] for h in trace["hops"]) and not synthesis)
+
+
+# Issue 3 follow-up: each question must resolve a missing input supported by policy.
+for kind, proposal in (
+    ("factual", "Can you clarify?"),
+    ("ambiguous", "Which programme are you enrolled in?"),
+    ("ambiguous", "Which fee do you mean?"),
+    ("ambiguous", ""),
+):
+    result, generated = controller_probe(
+        f4_q, ["The student needs to clarify."], lambda rq: ("T-FEE-B.Tech CSE",),
+        tools=("sparse", "table"), kind=kind, proposal=proposal, answer="Tuition is Rs 120,000 per semester.",
+    )
+    trace = result["trace"]
+    check("R146", "planner clarification", f"F4 planner says {kind}, {proposal or 'empty proposal'}",
+          "retrieve the exact CSE tuition field in one cycle with no accepted clarification",
+          (result["action"], trace["stop_reason"], trace["iterations"], trace["generator_evidence"][:1]),
+          result["action"] == "answer" and "120,000" in result["answer"] and trace["iterations"] == 1
+          and trace["cycles"][0]["retrieval_query"] == f4_q and trace["plan"]["planner_qtype"] == kind
+          and not trace.get("early_clarification", {}).get("proposal_accepted")
+          and len(generated) == 1 and cse_tuition in prompt_evidence(generated[0]))
+
+for query, question_expected in (
+    (item("A4").question, "Are you a first-year undergraduate?"),
+    ("What is the hostel curfew for first-year students?", "Are you an undergraduate?"),
+    ("I am an undergraduate. What is the hostel curfew?", "Are you in your first year?"),
+    ("What is the hostel curfew for first-year postgraduates?", ""),
+    ("What is the hostel curfew for second-year students?", ""),
+    ("What is the hostel curfew for first-year B.Tech students?", ""),
+    ("What is the hostel curfew for all students?", ""),
+):
+    result, generated = controller_probe(
+        query, [query], lambda rq: ("D04-1.1",), proposal="Which year of study are you in?",
+        answer="The hostel policy gives the applicable time.",
+    )
+    trace = result["trace"]
+    ok = (result["action"] == "clarify" and result["answer"] == question_expected
+          and trace["clarification_evidence_ids"] == ["D04-1.1"] and trace["clarification_hop"] is None
+          and trace["iterations"] == 0 and not generated) if question_expected else (
+          result["action"] == "answer" and trace["iterations"] == 1 and len(generated) == 1
+          and not trace["early_clarification"]["proposal_accepted"])
+    check("R147", "curfew condition", query, question_expected or "continue to the applicable curfew policy",
+          (result["action"], result["answer"], trace["iterations"]), ok)
+
+certificate_query = "What is the submission deadline for a medical certificate?"
+certificate_rule_ask = "What is your medical certificate deadline?"
+certificate_delay_ask = "How many working days after you returned did you submit the medical certificate?"
+
+
+def reader_clarification(request, *ids):
+    return dict(found=False, needs_clarification=True, clarification=request, evidence_ids=list(ids))
+
+
+for planner, misleading_reader, policy_available, result_expected in (
+    (True, False, True, "answer"),
+    (False, True, True, "answer"),
+    (True, False, False, "abstain"),
+    (False, True, False, "abstain"),
+):
+    reader_proposals = []
+
+    def deadline_read(prompt):
+        if misleading_reader and not reader_proposals:
+            reader_proposals.append(prompt)
+            return reader_clarification(certificate_rule_ask, "D07-1.1")
+
+    result, generated = controller_probe(
+        certificate_query, [certificate_query], lambda rq: ("D07-1.1",) if policy_available else (),
+        tools=("sparse",), planner=planner, kind="ambiguous", proposal="Which deadline do you mean?",
+        read=deadline_read, answer="Within 3 working days of returning to classes.",
+    )
+    trace = result["trace"]
+    first_attempt = trace["cycles"][0].get("clarification", {}) if trace["cycles"] else {}
+    check("R148", "policy deadline", f"certificate deadline, planner={planner}, document present={policy_available}",
+          f"{result_expected} after retrieval, without asking the user for the rule",
+          (result["action"], trace["stop_reason"], trace["iterations"]),
+          result["action"] == result_expected and not first_attempt.get("accepted")
+          and (trace["iterations"] == 1 + misleading_reader and len(generated) == 1
+               and "3 working days" in result["answer"] and "D07-1.1" in prompt_evidence(generated[0])
+               if policy_available else trace["iterations"] == 3 and not generated
+               and trace["stop_reason"] == "max_cycles_reached_evidence_insufficient"))
+
+for query, request, cited, result_expected in (
+    ("I submitted a medical certificate. Can it still be accepted?", certificate_delay_ask, "D07-1.1", "clarify"),
+    ("I submitted a medical certificate. Can it still be accepted?", certificate_rule_ask, "D07-1.1", "abstain"),
+    ("I submitted a medical certificate. Can it still be accepted?", certificate_delay_ask, "D07-2.1", "abstain"),
+    ("I submitted a medical certificate 5 working days after returning. Can it still be accepted?",
+     certificate_delay_ask, "D07-1.1", "abstain"),
+):
+    result, generated = controller_probe(
+        query, [query], lambda rq: ("D07-1.1", "D07-2.1"), tools=("sparse",), planner=False,
+        read=lambda prompt: reader_clarification(request, cited),
+    )
+    trace = result["trace"]
+    check("R149", "necessary user circumstance", f"{query} / {request} / {cited}",
+          f"{result_expected} with no synthesis",
+          (result["action"], trace["stop_reason"], trace["iterations"]),
+          result["action"] == result_expected and not generated
+          and (result["answer"] == request and trace["clarification_hop"] == 1
+               and trace["clarification_evidence_ids"] == ["D07-1.1"] and trace["iterations"] == 1
+               if result_expected == "clarify" else trace["iterations"] == 3
+               and not any(c.get("clarification", {}).get("accepted") for c in trace["cycles"])))
+
+for citation, result_expected in ((tuition_key, "clarify"), ("D03-2.1", "abstain")):
+    result, generated = controller_probe(
+        refund_without_programme, [], lambda rq: ("D03-2.1",),
+        kind="ambiguous", proposal=programme_request,
+        read=lambda prompt: reader_clarification(programme_request, citation) if "QUESTION: Which programme values" in prompt else None,
+    )
+    trace = result["trace"]
+    check("R150", "dependent clarification", f"the planner asks for programme before the refund rule, later cites {citation}",
+          f"{result_expected} at hop two after the policy is established",
+          (result["action"], trace["stop_reason"], trace["iterations"], trace.get("clarification_evidence_ids")),
+          result["action"] == result_expected and not generated
+          and trace["plan"]["planner_qtype"] == "ambiguous" and trace["hops"][0]["evidence_ids"] == ["D03-2.1"]
+          and not trace["early_clarification"]["proposal_accepted"] and trace["early_clarification"]["deferred_to_hops"]
+          and (result["answer"] == programme_request and trace["clarification_hop"] == 2
+               and trace["clarification_evidence_ids"] == [tuition_key] and trace["iterations"] == 2
+               and trace["stop_reason"] == "clarification_after_evidence"
+               if result_expected == "clarify" else trace["iterations"] == 3 and trace["unresolved_hop"] == 2
+               and trace["stop_reason"] == "dependency_unresolved"))
+
+for query, proposal, question_expected, source, accepted in (
+    (item("A1").question, "Which fee do you mean?", "Which fee and programme are you asking about?", "D03-5.1", False),
+    (item("A2").question, "What kind of extension do you need?", "What kind of extension do you need?", "D03-4.1", True),
+    (item("A3").question, programme_request, programme_request, "T-CRED-B.Tech CSE", True),
+    ("When is the deadline?", "", "Which deadline do you mean?", "D07-1.1", False),
+):
+    result, generated = controller_probe(query, [], lambda rq: (), kind="ambiguous", proposal=proposal)
+    trace = result["trace"]
+    check("R151", "early clarification", f"{query} / {proposal or 'no proposal'}",
+          question_expected, (result["action"], result["answer"], trace["stop_reason"]),
+          result["action"] == "clarify" and result["answer"] == question_expected and not generated
+          and trace["iterations"] == 0 and trace["clarification_hop"] is None
+          and source in trace["clarification_evidence_ids"] and trace["early_clarification"]["proposal_accepted"] == accepted)
+
+for cited, request in (
+    ("D04-2.1", "Are you a first-year undergraduate?"),
+    ("D04-1.1", "Which year of study are you in?"),
+    ("D04-1.1", "Are you a first-year undergraduate under the mandatory 90-day instalment rule?"),
+):
+    result, generated = controller_probe(
+        item("A4").question, [], lambda rq: ("D04-1.1", "D04-2.1"), planner=False, tools=("sparse",),
+        read=lambda prompt: reader_clarification(request, cited),
+    )
+    trace = result["trace"]
+    check("R152", "reader clarification", f"{request} / {cited}", "reject all attempts and abstain within three cycles",
+          (result["action"], trace["iterations"], len(generated)),
+          result["action"] == "abstain" and trace["iterations"] == 3 and not generated
+          and all(not c["clarification"]["accepted"] for c in trace["cycles"]))
+
+for generated_action in ("clarify", "answer"):
+    result, generated = controller_probe(
+        f4_q, [f4_q], lambda rq: ("T-FEE-B.Tech CSE",), tools=("sparse", "table"),
+        answer="Can you clarify?", generated_action=generated_action,
+    )
+    trace = result["trace"]
+    check("R153", "synthesis guard", f"F4 generator labels the same unsupported question {generated_action}",
+          "do not emit the question after the field has been resolved",
+          (result["action"], trace["stop_reason"], trace.get("rejected_synthesis_question")),
+          result["action"] == "abstain" and result["answer"] != "Can you clarify?" and len(generated) == 1
+          and trace["stop_reason"] == "clarification_rejected_at_synthesis" and trace["iterations"] == 1
+          and trace["rejected_synthesis_question"] == "Can you clarify?")
+
+for query in ("What is the tuition fee for B.Tech Aerospace?", "What is the tuition fee for B.Tech in Aerospace?"):
+    result, generated = controller_probe(
+        query, [query], lambda rq: ("T-FEE-B.Tech CSE",), tools=("sparse", "table"),
+        proposal="Which B.Tech branch are you in?",
+        read=lambda prompt: reader_clarification("Which B.Tech branch are you in?", cse_tuition),
+    )
+    trace = result["trace"]
+    check("R154", "unavailable named programme", query, "abstain without asking for the branch already named",
+          (result["action"], trace["stop_reason"], trace["iterations"]),
+          result["action"] == "abstain" and not generated and trace["iterations"] == 3
+          and not trace["early_clarification"]["proposal_accepted"]
+          and all(c["required_lookup_ids"] == [] and not c["clarification"]["accepted"] for c in trace["cycles"]))
+
+uniform_duration = item("H2").question
+result, generated = controller_probe(
+    uniform_duration, [uniform_duration], lambda rq: ("D01-1.1",), tools=("sparse",),
+    proposal="Which B.Tech branch are you in?", answer="The maximum is 12 semesters.",
+)
+trace = result["trace"]
+check("R155", "material user input", "B.Tech branches all have the same maximum duration",
+      "retrieve 12 semesters without asking for a branch", (result["action"], result["answer"], trace["iterations"]),
+      result["action"] == "answer" and "12 semesters" in result["answer"] and trace["iterations"] == 1
+      and not trace["early_clarification"]["proposal_accepted"] and len(generated) == 1
+      and "D01-1.1" in prompt_evidence(generated[0]))
+
+def curfew_overconfident_reader(prompt):
+    return dict(found=True, sub_answer="The hostel curfew is 22:00.", evidence_ids=["D04-1.1"])
+
+
+result, generated = controller_probe(
+    item("A4").question, [], lambda rq: ("D04-1.1",), planner=False, tools=("sparse",),
+    read=curfew_overconfident_reader,
+)
+trace = result["trace"]
+check("R156", "missing decisive input", "reader supplies one curfew while the student's group remains unknown",
+      "keep the hop unresolved and abstain in three cycles", (result["action"], trace["stop_reason"], trace["iterations"]),
+      result["action"] == "abstain" and not generated and trace["iterations"] == 3 and not trace["hops"][0]["found"])

@@ -44,7 +44,9 @@ o = tt("How much is the MBA fee?"); check("R11", "tool_table", "no fee field nam
 
 # R3 slot rules (T2)
 sl = ns["slot_check"]
-check("R12", "slot_check", "A4 question", "asks year of study", sl(ns["BK"].set_index("qid").question["A4"])[:25], "year of study" in sl(ns["BK"].set_index("qid").question["A4"]).lower())
+curfew_question = sl(item("A4").question)
+check("R12", "slot_check", "A4 question", "Are you a first-year undergraduate?", curfew_question,
+      curfew_question == "Are you a first-year undergraduate?")
 check("R13", "slot_check", "H6 penalty", "asks violation/policy", sl("What is the penalty?")[:30], "violation" in sl("What is the penalty?"))
 check("R14", "slot_check", "second-year curfew", "no question", repr(sl("What is the hostel curfew for a second-year student?")), sl("What is the hostel curfew for a second-year student?") == "")
 check("R15", "slot_check", "PhD credits", "no question (programme named)", repr(sl("What is the total credit requirement for a PhD programme?")), sl("What is the total credit requirement for a PhD programme?") == "")
