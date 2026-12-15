@@ -34,17 +34,10 @@ SYNTHESISE final answer from the merged evidence; amounts come from the calculat
 
 **Tool contract.** Each tool takes a text query and returns evidence records `{chunk_id, doc_id, text, score}`. The table tool also returns a `status` (`ok`, `not_found`, `ambiguous_programme`, `no_programme_named`, `field_not_specified`) and uses the real row ids of the table chunks (for example `T-FEE-MBA`), so the verifier can resolve every citation. **Routing.** `table` is added by a rule when the question asks for an amount, credits or duration. `sparse` suits exact terms and numbers, `dense` suits paraphrase. **Slot rules** are four hand written checks (hostel curfew needs a year of study, "penalty" needs a violation or policy, "credits" needs a programme, "deadline" needs what it is for). They exist because the planner LLM missed these cases, and they are a limitation: a rule list does not generalise to new topics.''')
 
-lib(r'''ALIASES = {"B.Tech CSE": [r"\bcse\b", r"computer science"], "B.Tech ECE": [r"\bece\b", r"electronics"], "B.Tech Mechanical": [r"mechanical", r"\bmech\b"], "M.Tech": [r"m\.?\s?tech"], "MBA": [r"\bmba\b"]}
-UNKNOWN_PROG = r"ph\.?d|\bmca\b|\bbba\b|b\.?sc\b|m\.?sc\b|\bllb\b|\bdiploma\b|civil|chemical|biotech\w*|\bmbbs\b|architecture|b\.?arch\b"
-COLMAP = [("fee", "tuition_per_semester_inr", r"tuition"), ("fee", "hostel_fee_per_semester_inr", r"hostel"), ("fee", "mess_per_month_inr", r"\bmess"), ("fee", "caution_deposit_inr", r"caution|deposit"),
+lib(r'''COLMAP = [("fee", "tuition_per_semester_inr", r"tuition"), ("fee", "hostel_fee_per_semester_inr", r"hostel"), ("fee", "mess_per_month_inr", r"\bmess"), ("fee", "caution_deposit_inr", r"caution|deposit"),
           ("cred", "total_credits", r"credit"), ("cred", "max_duration_semesters", r"\b(maximum|max|longest|at most)\b"), ("cred", "duration_semesters", r"duration|semesters|how long")]
 TABLE_TRIGGER = (r"tuition|hostel|\bmess|caution|deposit|credit|semesters|duration", r"fee|cost|pay|charge|how much|total|credit|duration|semesters|refund")
 TABLES = {"fee": ("T-FEE", fee), "cred": ("T-CRED", cred)}
-
-def resolve_programmes(q):
-    ql = q.lower(); known = [p for p, pats in ALIASES.items() if any(re.search(x, ql) for x in pats)]
-    unknown = sorted(set(re.findall(UNKNOWN_PROG, ql))); generic_btech = bool(re.search(r"\bb\.?\s?tech\b", ql)) and not any(p.startswith("B.Tech") for p in known)
-    return known, unknown, generic_btech
 
 def _rec(tab, prog, col, val, status="ok"):
     pre, df = TABLES[tab]
@@ -144,11 +137,10 @@ def plan_query(q):
 STEP_SYS = SYS + " Answer only the sub-question."
 def step_read(subq, evid, prior, lookup_ids=None, user_question=None):
     records = {ekey(c).rstrip("|"): c for c in evid if c.get("status", "ok") == "ok" and c["text"].strip()}
-    blocks = [dict(c, chunk_id=ekey(c).rstrip("|")) for c in evid]
     extra = f"ORIGINAL REQUEST: {user_question}\n" if user_question and user_question != subq else ""
     if prior:
         extra += "EARLIER FINDINGS: " + " | ".join(prior) + "\n"
-    pr = build_prompt(subq, blocks, extra).replace(FMT, "")
+    pr = build_prompt(subq, evid, extra).replace(FMT, "")
     fmt = '{"sub_answer": string, "found": boolean, "evidence_ids": [string], "missing": string, "needs_clarification": boolean, "clarification": string'
     lookup_instructions = ""
     if lookup_ids is not None:

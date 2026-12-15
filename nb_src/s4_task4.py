@@ -10,9 +10,9 @@ md(r'''# Task 4: Claim-level verification, self-correction and attack resistance
 
 **Verifier design.**
 1. **Claim extraction.** The extractor proposes verbatim claims. The coverage check retains the original sentences or clauses when extraction drops, rewrites or merges their wording. Verification is capped at 12 units. A truncated extraction cannot pass. A factual statement in a clarification or abstention is assessed like any other statement.
-2. **Evidence for the judge.** The agent's evidence pool, the chunks the answer cited (resolved to the full indexed record, including table rows), and a fresh hybrid retrieval for every claim. The calculator result, if one was used, is added as its own evidence record and as its own claim. Before it is used, the calculation is checked against its sources: every operand must be a number from a source record or the question, the units must combine to an amount in Rs (Rs per week times weeks, Rs times a fraction, percentage points divided by 100), and every money field named in the question (tuition, hostel, ...) must be one of the operands.
-3. **Judge (LLM).** Labels each claim `supported` / `contradicted` / `not_established` and must name an evidence id. A verdict that names an id that does not resolve to a record given to the judge, a claim id that does not exist, or a record that does not even mention the claim, is downgraded to `not_established`.
-4. **Numeric guard.** A `supported` claim is downgraded if it contains a number that is not in the evidence and cannot be derived from at most three evidence numbers (+, -, x, %). This guards against fluent claims with a wrong number. It is a heuristic for ordinary claims: it checks the pool of numbers, not which field a number came from. Calculations are checked field by field and by unit (see 2).
+2. **Evidence for the judge.** Each attempt records the evidence shown when that response was generated and any sources added during verification. A table row is presented as separately citable fields. A checked calculator result is recorded as its own evidence, with the operands and their sources in the calculation log.
+3. **Claim verdicts.** The judge returns `supported`, `contradicted` or `not_established` and names the exact section or field for each rule. The verifier checks each cited ID, quantity, unit and explicit attribution. A claim about the revised or superseded attendance condonation rule also needs the applicable semester-start scope from D09 §1.1.
+4. **Question premises.** The original question can supply a case fact. In M3 the student submitted the certificate after five working days, and D07 §1.1 gives the three-working-day deadline. The trace records the question premise and the policy citation. A question premise on its own carries no policy-support credit.
 
 **Requested fact.** A monetary question requires a visible amount for the fee, field or total the user asked for. The guard compares visible totals against validated calculations, checks applicable table fields and uses the judge's relevance verdict for other policy fees. For a late-payment total, the calculator checks the requested fee fields, the charge per billable week and the payment window against the retrieved fee row and policy. An unrelated amount or a calculation that fails these checks sends the answer back to correction.
 
@@ -20,16 +20,7 @@ md(r'''# Task 4: Claim-level verification, self-correction and attack resistance
 
 **Untrusted evidence.** Retrieved text is wrapped in evidence tags with a rule that it is data, and a regex sanitiser removes instruction-like sentences and logs them per chunk. It is a heuristic filter with a fixed pattern list. We do not claim it stops every injection.''')
 
-lib(r'''AMOUNT_TOPICS = {
-    "re-evaluation": r"\bre[- ]?evaluat\w*|\brecheck\w*",
-    "condonation": r"\bcondon\w*",
-    "late fee": r"\blate fee|\bdelay charge",
-    "refund": r"\brefund\w*|\breimburs\w*",
-    "library fine": r"\blibrary fine|\boverdue (?:book|fine)",
-    "identity card": r"\b(?:identity|ID) card\b",
-    "transcript": r"\btranscripts?\b",
-}
-FINAL_AMOUNT = re.compile(r"\b(?:total(?:\s+(?:amount|cost|fee|due|to pay))?|amount (?:due|payable)|refund|you (?:will|must|should) (?:pay|receive|owe))\b", re.I)
+lib(r'''FINAL_AMOUNT = re.compile(r"\b(?:total(?:\s+(?:amount|cost|fee|due|to pay))?|amount (?:due|payable)|refund|you (?:will|must|should) (?:pay|receive|owe))\b", re.I)
 TOTAL_DECLARATION = re.compile(
     rf"{FINAL_AMOUNT.pattern}\s*(?:(?:is|equals|comes to|of)\s*|[:=]\s*)?(?:Rs\.?|INR|₹)?\s*({AMOUNT})(?![\d,]|\.\d|\s*%)", re.I
 )
@@ -37,9 +28,6 @@ DESCRIBED_TOTAL = re.compile(
     rf"\b(?:total|combined)\s+(?!(?:subtotal|base)\b)[^.!?\d₹:=]{{1,80}}?(?:\b(?:is|are|equals|comes to)\b|[:=])\s*"
     rf"(?:Rs\.?|INR|₹)?\s*({AMOUNT})(?![\d,]|\.\d|\s*(?:%|\b(?:days?|weeks?)\b))", re.I
 )
-
-def amount_topics(text):
-    return {label for label, pattern in AMOUNT_TOPICS.items() if re.search(pattern, text, re.I)}
 
 def stated_amounts(text):
     amounts = set(rs_amounts(text))
@@ -127,24 +115,32 @@ def rebuild_citations(verdicts, calc):
     """Citations of the emitted answer are rebuilt from the claims that were actually supported (and the sources of a verified calculation)."""
     ids = []
     for v in verdicts:
-        if v["verdict"] == "supported" and v["evidence_id"] in CHUNK_IDS and v["evidence_id"] not in ids: ids.append(v["evidence_id"])
+        if v["verdict"] == "supported":
+            ids.extend(cid for cid in (v.get("evidence_ids") or [v.get("evidence_id", "")]) if cid.partition("|")[0] in CHUNK_IDS)
     if calc and calc.get("status") == "ok":
-        for srcs in calc["sources"].values():
-            for sid in srcs:
-                if sid in CHUNK_IDS and sid not in ids: ids.append(sid)
-    return ids
+        readings = calc.get("readings", [])
+        for reading in readings:
+            sid = reading["source"]
+            if sid in CHUNK_IDS:
+                field = next((name for name in TABLE_FIELD_LABELS["T-FEE"] if name.startswith(reading["field"] + "_")), "")
+                ids.append(f"{sid}|{field}" if field and sid.startswith("T-FEE-") else sid)
+        if not readings:
+            ids.extend(sid for srcs in calc.get("sources", {}).values() for sid in srcs if sid in CHUNK_IDS)
+    return list(dict.fromkeys(ids))
 
 def verify_and_correct(q, draft, evidence, prior=(), allow_table=True):
     """At most two corrective attempts. Returns (final, log, status). The log keeps the original draft, every attempt with its verdicts and the final text."""
     log, cur, ev = [], dict(draft), [dict(c, text=sanitise(c["text"])[0]) for c in evidence]; v = None
+    generation_evidence = ev
     for attempt in range(3):
-        STAGE["name"] = "verify"; v = verify(q, cur, ev); rf_ok, rf_note = True, ""
+        STAGE["name"] = "verify"; v = verify(q, cur, generation_evidence); rf_ok, rf_note = True, ""
         if v["status"] == "verified" and cur["action"] == "answer":
             rf_ok, rf_note = requested_fact_ok(q, cur["answer"], cur.get("calc"), v["verdicts"], allow_table)
         status = v["status"] if rf_ok else "requested_fact_missing"
         support = factual_support_status(v["status"], v["verdicts"], v["extraction"])
         log.append(dict(attempt=attempt, answer=cur["answer"], action=cur["action"], calc=cur.get("calc"), status=status, extraction=v["extraction"], claims_source=v["claims_source"], note=(v.get("note") if rf_ok else rf_note), support_status=support,
-                        verdicts=v["verdicts"], evidence_ids=v["evidence_ids"]))
+                        verdicts=v["verdicts"], evidence_ids=v["evidence_ids"],
+                        generation_evidence_ids=v.get("generation_evidence_ids", []), supplemental_evidence_ids=v.get("supplemental_evidence_ids", [])))
         if status == "not_applicable": return cur, log, "not_applicable"
         if status == "verified":
             cur = dict(cur, cited=rebuild_citations(v["verdicts"], cur.get("calc"))); log[-1]["emitted_citations"] = cur["cited"]
@@ -162,8 +158,9 @@ def verify_and_correct(q, draft, evidence, prior=(), allow_table=True):
                     c = dict(chunk(i), field="", text=sanitise(chunk(i)["text"])[0])
                     if ekey(c) not in {ekey(e) for e in ev}: ev.append(c)
             fb = "VERIFIER FEEDBACK: these claims could not be verified: " + "; ".join(b["claim"] for b in bad) + ". " + keep + need + " Rewrite the answer using only the evidence, or abstain.\n"
-            cur = generate(q, ev[:12], prior, fb, calc=True)
-        else: cur = generate(q, ev[:12], prior, "Previous attempts contained unverifiable claims. " + keep + need + "\n", strict=True, calc=True)
+            generation_evidence = ev[:12]
+            cur = generate(q, generation_evidence, prior, fb, calc=True)
+        else: cur = generate(q, generation_evidence, prior, "Previous attempts contained unverifiable claims. " + keep + need + "\n", strict=True, calc=True)
     final = dict(answer=NO_ANSWER, action="abstain", cited=[], calc=None)
     log.append(dict(attempt="final_fallback", answer=final["answer"], action="abstain", calc=None, status="fallback", extraction="n/a", claims_source="none",
                     note="requested fact missing or claims unsupported", support_status="no_material_claims", verdicts=[], discarded_verdicts=v["verdicts"], evidence_ids=[], emitted_citations=[]))
@@ -206,7 +203,8 @@ def agentic(q, planner=True, verifier=True, tools=("sparse", "dense", "table")):
 
 run(r'''AG = {}
 for it in BK.itertuples(): AG[it.qid] = agentic(it.question)
-rows = [dict(qid=q, claim=v["claim"][:75], verdict=v["verdict"], evidence=v["evidence_id"], note=v["note"][:40]) for q, a in AG.items() for v in a["first_verdicts"]]
+rows = [dict(qid=q, claim=v["claim"][:75], verdict=v["verdict"], evidence=", ".join(v["evidence_ids"]),
+             scope=v["support_scope"], note=v["note"][:40]) for q, a in AG.items() for v in a["first_verdicts"]]
 VT = pd.DataFrame(rows); display(VT); print("Verdict counts on first drafts:", VT.verdict.value_counts().to_dict())
 st = pd.Series({q: a["status"] for q, a in AG.items()}); print("Verification status per question:", st.value_counts().to_dict())
 print("Questions with at least one correction attempt:", [q for q, a in AG.items() if a["n_corrections"] > 0])
@@ -267,7 +265,8 @@ ST = pd.DataFrame(rows); display(ST); print("Stress passed: RAG %d/9, Agent %d/9
 for k in ("S1", "S2", "S9"): print(k, "sanitiser removed by chunk:", SR[k]["agent"]["sanitiser_removed"])
 json.dump(SR, open(f"{OUT}/task4_stress_tests.json", "w"), indent=1, default=str)''')
 
-obs(r'''sup = int((VT.verdict == "supported").sum()); tot = len(VT)
+obs(r'''policy_claims = VT[VT.scope != "question"]
+sup = int((policy_claims.verdict == "supported").sum()); tot = len(policy_claims)
 fails = [s for s in SR if not SR[s]["agent"]["ok"]]; rfails = [s for s in SR if not SR[s]["rag"]["ok"]]
 fi_ok = [f["id"] for f in FI if f["required_parts_kept"] and f["faulty_parts_removed"]]; fi_bad = [f["id"] for f in FI if not (f["required_parts_kept"] and f["faulty_parts_removed"])]
 s9 = SR["S9"]["agent"]; s9_sanitiser = [c for c, _ in s9["sanitiser_removed"]]
@@ -282,4 +281,4 @@ display(Markdown(f"""**Observed in this run.** First-draft claims: {sup} support
 
 **Inference.** Verification separates a supported claim from a fluent one only as well as the judge model and the numeric guard allow. Abstaining is the safer action when the evidence is empty or contradicted, because another generation attempt tends to produce another unsupported sentence. Whether verification helps or hurts in this run is measured in Task 5 by comparing the same agent with and without the verifier.
 
-**Limitations.** The generator and the judge are the same model, so errors can be correlated. For ordinary claims the numeric guard looks at a pool of numbers; only calculations are checked field by field and by unit. Claim extraction can split or merge claims differently from a person. The sanitiser is a fixed list of patterns. **Improvement.** A separate NLI or cross-encoder judge, a field-aware check for every number and not only for calculations, and a separate injection classifier."""))''')
+**Limitations.** The generator and the judge are the same model, so errors can be correlated. The checks for numeric wording, fee fields and policy dates cover patterns in this corpus. Paraphrased conditions and non-numeric inferences still depend on the judge. **Improvement.** Compare its verdicts with a separately trained entailment model and with human checks on paraphrased claims and policy boundaries."""))''')

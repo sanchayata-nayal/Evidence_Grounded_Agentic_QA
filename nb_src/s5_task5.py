@@ -10,7 +10,7 @@ md(r'''# Task 5: Controlled comparative evaluation and error analysis
 
 **Metric definitions.** All six metrics are recomputed from `per_item_records.csv` by `tests/recompute_metrics.py`.
 * **Automatic correctness**: the Task 2 rubric checks the action and required content. Human adjudication of the main-system answers is recorded separately.
-* **Grounding**: supported claims divided by assessed claims in the emitted text. Fact-free replies contribute zero claims. A factual statement inside a clarification or abstention goes through the same evidence check. The verifier also shaped the agent's answers, so this measure can favor the agent. Direct's post-hoc assessment uses a hybrid top-5 context that was withheld during generation.
+* **Grounding**: supported policy claims divided by assessed policy claims in the emitted text, using the evidence available to the judge. The judge can retrieve additional evidence during assessment. The RAG original-context counts show support using only its generation input. Direct has no generation evidence. The agent's operational judge also shaped its responses, which can favor the agent in this comparison.
 * **Appropriate clarification or abstention**: among the 8 ambiguous and unanswerable items, the share that passes the full rubric. The **raw action agreement** (the action label alone) is reported next to it, so a right label with a useless question does not count as appropriate.
 * **Multi-hop success**: correct answers on M1 to M4.
 * **Median latency**: elapsed time from the start of the request to the completed response. Agent timing includes verification and any corrections. The draft-only timing stops before verification. Post-hoc support checks and scoring are outside these measurements. Each system and configuration has its own cache scope. Timings reflect the actual cost of cache access, including for replayed or resumed calls. The item records include counts for each kind of reuse.
@@ -28,11 +28,15 @@ VARIANTS = {
 }
 json.dump(VARIANTS, open(f"{OUT}/variant_settings.json", "w"), indent=1)
 def record(system, it, res, verdicts, support_status, discarded=0):
+    verdicts = policy_verdicts(verdicts)
     sc = score_item(it, res); sup = sum(x["verdict"] == "supported" for x in verdicts)
+    context = res.get("support", {}).get("original_context", {})
     tool_log = res["tool_log"]
     retrievers = sorted({name for _, name in tool_log if name in ("sparse", "dense", "table")})
     return dict(system=system, qid=it.qid, type=it.type, question=it.question, expected_action=it.expected_action, gold_answer=it.gold_answer, action=res["action"], action_match=sc["action_match"], answer=res["answer"],
                 cited=",".join(res.get("cited", [])), correct=sc["correct"], reasons="; ".join(sc["reasons"]), support_status=support_status, supported=sup, assessed=len(verdicts), discarded_claims=discarded,
+                 original_context_supported=context.get("supported"), original_context_assessed=context.get("assessed"),
+                 supplemental_supported=sum(x.get("support_scope") == "supplemental" for x in verdicts),
                  latency_s=round(res["latency"], 3), tool_calls=res["tools"], llm_calls=res["llm_calls"], tool_log=json.dumps(tool_log),
                  cache_hits=res["cache_hits"], cache_resumed=res["cache_resumed"], cache_replayed=res["cache_replayed"],
                  retrievers_called="+".join(retrievers), sparse_called="sparse" in retrievers)
@@ -66,6 +70,8 @@ run(r'''def summarise(df):
 ORDER = ["Direct LLM", "RAG", "Agentic Verified", "Agent, no verifier (draft)", "Agent, no planner (fixed routing)", "Agent, dense only"]
 SUMM = pd.DataFrame([summarise(P[P.system == s]) for s in ORDER])
 print("MAIN COMPARISON"); display(SUMM.iloc[:3]); print("ABLATIONS (full agent first)"); display(SUMM.iloc[[2, 3, 4, 5]])
+rag_context = P[P.system == "RAG"]
+print(f"RAG original-context support: {int(rag_context.original_context_supported.sum())}/{int(rag_context.original_context_assessed.sum())} assessed claims.")
 SUMM.iloc[:3].to_csv(f"{OUT}/comparison_table.csv", index=False); SUMM.iloc[[2, 3, 4, 5]].to_csv(f"{OUT}/ablation_table.csv", index=False)
 cat = P.pivot_table(index="type", columns="system", values="correct", aggfunc="sum")[ORDER]; print("Correct per category (of 4)"); display(cat)
 pv = P.pivot(index="qid", columns="system", values="correct")
@@ -76,7 +82,7 @@ print("Verifier effect: draft correct but final wrong:", [q for q in pv.index if
       "| final correct but draft wrong:", [q for q in pv.index if not pv.loc[q, "Agent, no verifier (draft)"] and pv.loc[q, "Agentic Verified"]])
 import matplotlib; matplotlib.use("Agg"); import matplotlib.pyplot as plt
 os.makedirs(f"{OUT}/figures", exist_ok=True); fig, axs = plt.subplots(1, 3, figsize=(11, 3.3)); main = SUMM.iloc[:3]; col = ["#bbbbbb", "#6fa8dc", "#38761d"]
-for ax, (c, t) in zip(axs, [("Correctness %", "Correctness (%)"), ("Grounding %", "Grounded claims (%)"), ("Median latency (s)", "Median latency (s)")]):
+for ax, (c, t) in zip(axs, [("Correctness %", "Correctness (%)"), ("Grounding %", "Supported claims (%)"), ("Median latency (s)", "Median latency (s)")]):
     ax.bar(main["System"], main[c].fillna(0), color=col); ax.set_title(t); ax.tick_params(axis="x", labelrotation=15, labelsize=8)
 fig.tight_layout(); fig.savefig(f"{OUT}/figures/comparison.png", dpi=150); plt.close(fig); display(Image(filename=f"{OUT}/figures/comparison.png"))
 fig, ax = plt.subplots(figsize=(7, 3)); ab = SUMM.iloc[[2, 3, 4, 5]]; ax.barh(ab["System"], ab["Correct /20"], color="#6fa8dc"); ax.set_xlim(0, 20); ax.set_title("Ablations: questions correct (of 20)")

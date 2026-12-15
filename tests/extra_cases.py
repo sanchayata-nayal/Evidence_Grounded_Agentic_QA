@@ -535,3 +535,151 @@ try:
 finally:
     ns["TOOLS"].update(original_tools)
     STUB["handler"] = None
+
+# Issue 4: test the evidence guard with a judge that marks every supplied claim supported.
+def corpus_record(cid):
+    return ns["chunk"](ns["CHUNK_IDS"][cid])
+
+def judge_links(*locators):
+    return make_v(lambda: [], lambda n: [dict(claim_id=i, verdict="supported", evidence_id=locators[min(i, len(locators) - 1)],
+                                              answers_amount=True) for i in range(n)])
+
+def verify_reply(question, answer, evidence, *links, calc=None):
+    STUB["handler"] = judge_links(*links)
+    reset_meters()
+    return ns["verify"](question, dict(answer=answer, action="answer", cited=[], calc=calc), evidence)
+
+re_evaluation_evidence = [corpus_record("D02-2.1"), corpus_record("D03-3.1")]
+for claim, link, expected in (
+    ("D02 charges Rs 1,200 per course for re-evaluation.", "D02-2.1", "unverified"),
+    ("D02 charges Rs 1,200 per course for re-evaluation.", "D03-3.1", "unverified"),
+    ("D03 Section 2.1 charges Rs 1,200 per course for re-evaluation.", "D03-3.1", "unverified"),
+    ("D03 charges Rs 300 per course for re-evaluation.", "D03-3.1", "unverified"),
+    ("D02 charges Rs 1,000 per course for re-evaluation.", "D02-2.1", "verified"),
+    ("D03 charges Rs 1,200 per course for re-evaluation.", "D03-3.1", "verified"),
+):
+    actual = verify_reply(recheck_q, claim, re_evaluation_evidence, link)
+    check("R113", "claim source", f"{claim} / {link}", expected, actual["verdicts"][0], actual["status"] == expected)
+
+fee_rows = ns["tool_table"]("What are the MBA tuition and hostel fees?")
+for claim, link, expected in (
+    ("The MBA tuition fee is Rs 50,000.", tuition_key, "unverified"),
+    ("The MBA tuition fee is Rs 50,000.", hostel_key, "unverified"),
+    ("For an MBA student who lives in a hostel, the tuition fee is Rs 50,000.", hostel_key, "unverified"),
+    ("The MBA tuition fee is Rs 50,000.", "T-FEE-MBA", "unverified"),
+    ("The B.Tech CSE tuition fee is Rs 150,000.", tuition_key, "unverified"),
+    ("The MBA tuition fee is Rs 150,000 per semester.", tuition_key, "verified"),
+):
+    actual = verify_reply("What is the MBA tuition fee?", claim, fee_rows + [MBA], link)
+    check("R114", "claim table field", f"{claim} / {link}", expected, actual["verdicts"][0], actual["status"] == expected)
+
+correct_citation = verify_reply("What is the MBA tuition fee?", "The MBA tuition is Rs 150,000.", [MBA], tuition_key)
+check("R115", "claim table field", "the full row is retrieved by semantic search",
+      "the original row supports the precise tuition field", correct_citation["verdicts"][0],
+      correct_citation["status"] == "verified" and correct_citation["verdicts"][0]["evidence_id"] == tuition_key)
+
+original_hybrid = ns["hybrid_search"]
+try:
+    seen_judge = []
+    def rag_support_model(prompt, system):
+        if "CLAIMS:" in prompt:
+            seen_judge.append(re.findall(r'<evidence id="([^"]+)"', prompt))
+        if "CLAIMS:" in prompt or "atomic factual claims" in prompt:
+            return judge_links("D03-3.1")(prompt, system)
+        return dict(action="answer", answer="D03 charges Rs 1,200 per course for re-evaluation.", cited_ids=[])
+
+    ns["hybrid_search"] = lambda query, k=5, use=None: [(ns["CHUNK_IDS"]["D02-2.1" if query == recheck_q else "D03-3.1"], 0.5, 1.0, 0.5)]
+    STUB["handler"] = rag_support_model
+    baseline_rag = ns["rag"](recheck_q)
+    sr = ns["support_record"](recheck_q, baseline_rag, baseline_rag["evidence"])
+    context = sr.get("original_context", {})
+    check("R116", "grounding context", "RAG saw D02 only and D03 was found in a later claim lookup",
+          "original context supports zero claims; supplemental D03 supports one", (context, sr["status"], seen_judge),
+          sr["supported"] == 1 and context.get("supported") == 0 and context.get("assessed") == 1
+          and context.get("evidence_ids") == ["D02-2.1"] and sr["verdicts"][0].get("support_scope") == "supplemental"
+          and seen_judge[0] == ["D02-2.1"] and "D03-3.1" in seen_judge[-1]
+          and "D03-3.1" not in baseline_rag["prompt"])
+finally:
+    ns["hybrid_search"] = original_hybrid
+
+certificate_evidence = [corpus_record("D07-1.1"), corpus_record("D02-3.1")]
+claim = "The certificate was submitted 5 working days after returning, which exceeds the 3 working day deadline."
+actual = verify_reply(q_m3, claim, certificate_evidence, "D07-1.1")
+verdict = actual["verdicts"][0]
+check("R117", "question premise", "5 working days is the stated delay; 3 working days is the rule",
+      "verified with separate question premise and rule source", verdict,
+      actual["status"] == "verified" and verdict["evidence_id"] == "D07-1.1" and bool(verdict.get("question_premises")))
+actual = verify_reply(q_m3, "The certificate must be submitted within 5 working days.", certificate_evidence, "D07-1.1")
+check("R117", "question premise", "claim swaps the supplied delay into the deadline",
+      "unverified", actual["verdicts"][0], actual["status"] == "unverified")
+
+attendance_evidence = [corpus_record(cid) for cid in ("D01-2.1", "D01-2.2", "D09-2.1", "D09-1.1")]
+minimum_attendance = "A student needs at least 75% attendance in each course to sit the end-semester examination."
+for policy_claim, expected in (
+    ("", "verified"),
+    ("Attendance condonation costs Rs 3,000 per course.", "unverified"),
+    ("Attendance between 70% and 74.9% may be condoned on documented medical grounds.", "unverified"),
+    ("For semesters starting before 1 July 2025, the condonation fee is Rs 3,000 per course.", "unverified"),
+    ("For semesters starting on or after 1 July 2025, the condonation fee is Rs 3,000 per course.", "verified"),
+    ("For semesters starting on or after 1 July 2025, attendance between 70% and 74.9% may be condoned on documented medical grounds.", "verified"),
+):
+    answer = f"{minimum_attendance} {policy_claim}".strip()
+    actual = verify_reply(item("F1").question, answer, attendance_evidence, "D01-2.1", "D09-2.1")
+    last = actual["verdicts"][-1]
+    check("R118", "applicability", policy_claim or "75% exam requirement on its own", expected, last,
+          actual["status"] == expected and (not policy_claim or expected != "verified" or "D09-1.1" in last.get("evidence_ids", [])))
+
+for date_text, expected in (("30 June 2025", "unverified"), ("1 July 2025", "verified")):
+    actual = verify_reply(f"What is the attendance condonation fee for a semester starting on {date_text}?",
+                          "The attendance condonation fee is Rs 3,000 per course.", attendance_evidence, "D09-2.1")
+    check("R119", "applicability", f"semester starts on {date_text}", expected, actual["verdicts"][0], actual["status"] == expected)
+
+for claim, expected in (
+    ("The library fine for an overdue book is Rs 5 per week.", "unverified"),
+    ("The library fine for an overdue book is Rs 500 per day.", "unverified"),
+    ("The library fine for an overdue book is Rs 5 per day per book.", "verified"),
+):
+    actual = verify_reply("What is the fine for an overdue library book?", claim, [corpus_record("D10-1.1")], "D10-1.1")
+    check("R120", "claim amount unit", claim, expected, actual["verdicts"][0], actual["status"] == expected)
+
+for amount, expected in ((1000, "unverified"), (1200, "verified")):
+    claims = f"D02 charges Rs 1,000 per course for re-evaluation, while D03 charges Rs {amount:,} per course for re-evaluation."
+    actual = verify_reply(recheck_q, claims, re_evaluation_evidence, "D02-2.1", "D03-3.1")
+    check("R121", "claim source", claims, expected, [v["verdict"] for v in actual["verdicts"]],
+          len(actual["verdicts"]) == 2 and actual["status"] == expected)
+
+amount_evidence = [D3, *ns["tool_table"](Q4)]
+payment = ns["run_calculation"]("120000+45000+500*2", Q4, amount_evidence)
+calc_note = "[Calculated: 120000+45000+500*2 = 166000]"
+STUB["handler"] = judge_links("CALC-1")
+trusted = dict(answer=f"The total is Rs 166,000. {calc_note}", action="answer", cited=[], calc=payment)
+finished, log, status = ns["verify_and_correct"](Q4, trusted, amount_evidence)
+owed_sources = {cse_tuition, cse_hostel, "D03-1.1"}
+check("R122", "verified calculation", "the late-payment total with a verified calculator record",
+      "verified; cites the exact two table fields and the late-fee rule", (status, finished["cited"]),
+      status == "verified" and set(finished["cited"]) == owed_sources)
+actual = verify_reply(Q4, f"The tuition fee alone is Rs 166,000. {calc_note}", amount_evidence, "CALC-1", calc=payment)
+check("R122", "verified calculation", "the late-payment total is presented as tuition alone", "unverified",
+      actual["verdicts"][0], actual["status"] == "unverified")
+
+STUB["handler"] = judge_links("D03-3.1")
+reply = dict(answer="D03 charges Rs 1,200 per course for re-evaluation.", action="answer", cited=["D03-3.1"])
+checked = ns["support_record"](recheck_q, reply, [re_evaluation_evidence[1]])
+check("R123", "grounding context", "RAG saw the supporting D03 passage while it generated its reply",
+      "one claim supported in context and no supplemental source", checked["original_context"],
+      checked["original_context"].get("supported") == 1 and checked["supplemental_evidence_ids"] == [])
+checked = ns["support_record"](recheck_q, reply)
+check("R123", "grounding context", "Direct receives no corpus record while generating",
+      "original-context grounding unavailable; later D03 supplies a factual check", checked["original_context"],
+      checked["original_context"].get("status") == "unavailable" and checked["supported"] == 1
+      and checked["verdicts"][0]["support_scope"] == "supplemental")
+
+STUB["handler"] = judge_links("D07-1.1")
+reply = dict(answer="The certificate was submitted five working days after returning.", action="answer", cited=[])
+checked = ns["support_record"](q_m3, reply, [certificate_evidence[0]])
+check("R124", "question premise", "M3's stated delay is repeated without a policy claim",
+      "the delay resolves to the question and counts as zero assessed and supported policy claims",
+      (checked["verdicts"][0], checked["supported"], checked["assessed"]),
+      checked["verdicts"][0]["support_scope"] == "question" and not checked["verdicts"][0]["evidence_ids"]
+      and checked["supported"] == checked["assessed"] == 0)
+STUB["handler"] = None
