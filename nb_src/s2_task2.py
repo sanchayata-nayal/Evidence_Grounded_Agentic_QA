@@ -184,13 +184,16 @@ NUMBER_WORDS = dict(zip(
     "sixteen seventeen eighteen nineteen twenty".split(), range(21),
 ))
 COUNT = rf"(?:{AMOUNT}|{'|'.join(NUMBER_WORDS)})"
+PERCENT_WORDS = NUMBER_WORDS | dict(zip("thirty forty fifty sixty seventy eighty ninety".split(), range(30, 100, 10))) | {"one hundred": 100}
+PERCENT_VALUE = rf"(?:{AMOUNT}|{'|'.join(PERCENT_WORDS)})"
+PERCENT_UNIT = r"(?:%|per\s*cent\b)"
 DAY_COUNT = r"(?:(?:working|calendar)\s+)?days?"
 COUNT_UNIT = rf"{DAY_COUNT}|weeks?|months?|semesters?|years?|minutes?|hours?|credits?|courses?"
 RATE_UNIT = r"\b(?:per|for each)\s+(?:overdue\s+)?(days?|weeks?|months?|semesters?|years?|books?|courses?|copies|copy)\b"
 MONEY_RATE_TAIL = re.compile(rf"(?:\s+{RATE_UNIT})+", re.I)
 QUANTITY = re.compile(
     rf"(?<![\w.])(?:(?P<clock>\d{{1,2}}:\d{{2}})\b|(?:Rs\.?|INR|₹)\s*(?P<money>{AMOUNT})|(?P<money_after>{AMOUNT})\s*(?:rupees?|INR)\b|"
-    rf"(?P<pct>{AMOUNT})\s*(?:%|per cent\b)|(?P<count>{COUNT})[\s-]*(?P<unit>{COUNT_UNIT})\b|(?P<plain>{AMOUNT}))(?![\d.]\d)", re.I)
+    rf"(?P<pct>{PERCENT_VALUE})\s*{PERCENT_UNIT}|(?P<count>{COUNT})[\s-]*(?P<unit>{COUNT_UNIT})\b|(?P<plain>{AMOUNT}))(?![\d.]\d)", re.I)
 MONTH_NAMES = "January February March April May June July August September October November December".split()
 MONTH_INDEX = {name.lower(): index for index, name in enumerate(MONTH_NAMES, 1)}
 MONTH = "|".join(MONTH_NAMES)
@@ -219,7 +222,7 @@ def quantities(text):
             value, unit = match["count"], " ".join(match["unit"].lower().split()).rstrip("s")
         else:
             value = match["plain"]
-        value = NUMBER_WORDS[value.lower()] if value.lower() in NUMBER_WORDS else float(value.replace(",", ""))
+        value = PERCENT_WORDS[value.lower()] if value.lower() in PERCENT_WORDS else float(value.replace(",", ""))
         items[(value, unit)] = raw
     return items
 
@@ -266,9 +269,11 @@ CALC_NOTE = re.compile(r"\[Calculated:\s*(.*?)\s*=\s*(" + AMOUNT + r")\s*\]", re
 NO_ANSWER = "I could not verify an answer to this question from the NIT documents, so I am abstaining."
 NO_HOP_ANSWER = "The available NIT documents do not contain enough evidence to answer this question."
 
+PAYMENT_OBLIGATION = (r"\b(?:you|the student)\s+(?:also\s+)?(?:(?:will|must|should|needs? to|(?:have|has) to|"
+                      r"(?:are|is)\s+(?:also\s+)?(?:(?:required|expected|obliged)\s+)?to)\s+(?:also\s+)?pay|owes?)\b")
 PAYMENT_LABEL = (r"\b(?:total(?:\s+(?:due|payable|owed|to pay))?|combined|(?:final )?bill|"
-                 r"(?:amount|balance)\s+(?:due|payable|owed|to pay|to be paid)|payable amount|"
-                 r"(?:you|the student)\s+(?:(?:will|must|should|need to|have to)\s+pay|owes?))\b")
+                 r"(?:amount|balance|sum)\s+(?:due|payable|owed|to pay|(?:required\s+)?to be paid)|payable (?:amount|sum))\b|"
+                 + PAYMENT_OBLIGATION)
 REFUND_LABEL = r"\b(?:refund(?: amount)?|amount to be refunded|(?:you|the student) (?:will|should) (?:receive|get back))\b"
 FINAL_AMOUNT_LABELS = {
     "payment": re.compile(PAYMENT_LABEL, re.I),
@@ -279,6 +284,17 @@ FINAL_AMOUNT_LINK = re.compile(r"\b(?:is|are|was|will be|would be|equals?|totals
 FINAL_AMOUNT_VALUE = rf"(?:Rs\.?|INR|₹)?\s*({AMOUNT})(?![\d,]|\.\d|\s*(?:%|\b(?:days?|weeks?|per)\b))"
 SUBTOTAL_SCOPE = re.compile(r"\b(?:before|excluding|without)\s+(?:adding\s+|applying\s+)?(?:a\s+|the\s+)?(?:late|overdue)\s+(?:fee|charge|penalty)\b", re.I)
 PARTIAL_PAYMENT_LABEL = re.compile(r"^(?:(?:late|overdue)\s+(?:fees?|charges?|penalt(?:y|ies))|includes?)\b|\bsub[ -]?total\b", re.I)
+PAYMENT_COMPONENT = (
+    r"(?:(?:the|your|a)\s+)?(?:(?:semester\s+)?tuition(?:\s+fees?)?|hostel fees?|mess charges?|"
+    r"caution deposit|(?:late|overdue) (?:fees?|charges?))\b(?!\s*(?:fees?\s+)?(?:and\b|plus\b|\+))"
+)
+PAYMENT_COMPONENT_SUBJECT = re.compile(rf"^(?:for\s+)?{PAYMENT_COMPONENT}", re.I)
+PAYMENT_COMPONENT_SUFFIX = re.compile(rf"\s+(?:for|as|in|towards?)\s+{PAYMENT_COMPONENT}", re.I)
+PAYMENT_COMPONENT_PREFIX = re.compile(rf"\b{PAYMENT_COMPONENT}\s*(?:of|:)?\s*$", re.I)
+PAYMENT_AMOUNT_FIRST = re.compile(
+    rf"{FINAL_AMOUNT_VALUE}\s+(?:in total|(?:is|will be)\s+(?:payable|due|owed|(?:the\s+)?"
+    r"(?:bill|total|amount (?:due|payable|owed))))(?=\s*[.,!)]|\s*$)", re.I,
+)
 NO_TUITION_REFUND = re.compile(
     r"(?:there (?:is|will be) )?no (?:tuition (?:fee )?)?refund"
     r"(?: (?:is|will be|would be) (?:given|payable|issued|due|available))?"
@@ -314,13 +330,18 @@ def stated_final_amounts(text, kind="either"):
             suffix = value_text[match.end():]
             if SUBTOTAL_SCOPE.match(suffix.lstrip(" ,(")):
                 continue
+            if re.fullmatch(PAYMENT_OBLIGATION, label[0], re.I) and (
+                PAYMENT_COMPONENT_SUBJECT.match(description) or PAYMENT_COMPONENT_SUFFIX.match(suffix)
+            ):
+                continue
             results.add(float(match[1].replace(",", "")))
             alternative = re.match(rf"\s*(?:or|to)\s+{FINAL_AMOUNT_VALUE}", suffix, re.I)
             if alternative:
                 results.add(float(alternative[1].replace(",", "")))
         if kind != "refund":
-            for amount in re.findall(rf"{FINAL_AMOUNT_VALUE}\s+in total(?=\s*[.,!)]|\s*$)", statement, re.I):
-                results.add(float(amount.replace(",", "")))
+            for match in PAYMENT_AMOUNT_FIRST.finditer(statement):
+                if not PAYMENT_COMPONENT_PREFIX.search(statement[:match.start()]):
+                    results.add(float(match[1].replace(",", "")))
     return results
 
 def shown_calculation(answer, calc):
@@ -476,10 +497,14 @@ def claim_basis(question, claim, ids, records, calc):
     ids = list(dict.fromkeys(ids + scope_ids))
     rated_topics = amount_topics(claim, include_table=True) or (amount_topics(question, include_table=True) if asks_for_money(question) else set())
     source_facts = {}
+    refund = (calc or {}).get("withdrawal_refund")
     for cid in ids:
         record = records[cid]
         if attributed_docs and record["doc_id"] not in attributed_docs:
             continue
+        if ((0, "percent") in facts and refund and cid == refund["policy_source"]
+                and re.search(r"\bno refund is given for withdrawal after\s+\d+\s+days\b", record["text"], re.I)):
+            source_facts.setdefault((0, "percent"), []).append((cid, set()))
         for piece in reply_units(record["text"]):
             topics = amount_topics(piece, include_table=True)
             for fact, display in quantities(piece).items():
@@ -491,8 +516,8 @@ def claim_basis(question, claim, ids, records, calc):
     is_calculation_step = states_calculation_result = False
     if calc and calc.get("status") == "ok":
         is_calculation_step = claim == f"The calculation {calc['expression']} gives Rs {calc['value']}."
-        if calc.get("late_payment") or calc.get("withdrawal_refund"):
-            kind = "refund" if calc.get("withdrawal_refund") else "payment"
+        if calc.get("late_payment") or refund:
+            kind = "refund" if refund else "payment"
             states_calculation_result = stated_final_amounts(claim, kind) == {float(calc["value"])}
         else:
             final_label = r"\b(?:total|combined|refund\w*|final (?:fee|charge|amount)|amount (?:payable|due)|result)\b"

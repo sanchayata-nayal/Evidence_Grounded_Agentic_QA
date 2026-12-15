@@ -823,3 +823,81 @@ check("R132", "bill through verification", "the model's bill wording contradicts
       draft["calc"]["value"] == 166000 and attempts[0]["status"] == "requested_fact_missing" and status == "corrected_in_1"
       and "bill comes to Rs 166,000" in final["answer"])
 STUB["handler"] = None
+
+# Issue 1 recheck: correct arithmetic cannot excuse a contradictory supporting statement.
+def verify_policy_answer(question, answer, expression, evidence, sources, revision=None):
+    judge = judge_links(*sources)
+    correction_prompts = []
+
+    def model(prompt, system):
+        if "CLAIMS:" in prompt or "atomic factual claims" in prompt:
+            return judge(prompt, system)
+        correcting = "VERIFIER FEEDBACK" in prompt or "Previous attempts contained unverifiable claims" in prompt
+        if correcting:
+            correction_prompts.append(prompt)
+        return dict(action="answer", answer=revision if correcting and revision else answer, cited_ids=[], calculation=expression)
+
+    STUB["handler"] = model
+    try:
+        reset_meters()
+        draft = ns["generate"](question, evidence, calc=True)
+        final, attempts, status = ns["verify_and_correct"](question, draft, evidence)
+        return draft, final, attempts, status, correction_prompts
+    finally:
+        STUB["handler"] = None
+
+refund_amount_answer = "The MBA tuition refund is Rs 75,000."
+refund_evidence = [D31, mba_tuition]
+for rate_statement, expected in (
+    ("The applicable tuition refund rate is 90%.", "fallback"),
+    ("The applicable tuition refund rate is 90 percent.", "fallback"),
+    ("The applicable tuition refund rate is ninety per cent.", "fallback"),
+    ("You get 90% of your MBA tuition back.", "fallback"),
+    ("The applicable tuition refund rate is 50%.", "verified"),
+    ("The applicable tuition refund rate is fifty percent.", "verified"),
+    ("The refund rate is 90% for this withdrawal because the student withdrew before the semester starts.", "fallback"),
+    ("The before-semester-start tuition refund rate is 90%.", "verified"),
+    ("Before the semester starts, the tuition refund rate is 50%.", "fallback"),
+    ("If you withdraw before the semester starts, 90% of tuition is refunded.", "verified"),
+    ("D03 allows 90% before the semester starts and 50% within the first 14 days of the semester.", "verified"),
+    ("After 14 days of the semester, the tuition refund rate is 0%.", "verified"),
+    ("After 14 days of the semester, the tuition refund rate is 50%.", "fallback"),
+):
+    draft, final, attempts, status, _ = verify_policy_answer(
+        Q_M1, f"{rate_statement} {refund_amount_answer}", "150000*0.5", refund_evidence, ("D03-2.1", "CALC-1"),
+    )
+    check("R133", "separate refund rate through verification", rate_statement, expected,
+          (draft["calc"]["value"], attempts[0]["status"], final["action"], status),
+          draft["calc"]["value"] == 75000 and status == expected
+          and (expected == "verified" or (attempts[0]["status"] == "requested_fact_missing" and final["action"] == "abstain")))
+
+verified_bill = "The bill comes to Rs 166,000."
+bill_expression = "120000+45000+500*2"
+for answer, sources, expected in (
+    (f"{verified_bill} The amount you are required to pay is Rs 120,000.", ("CALC-1", cse_tuition, "CALC-1"), "fallback"),
+    (f"{verified_bill} Rs 120,000 is the amount payable.", ("CALC-1", cse_tuition, "CALC-1"), "fallback"),
+    (f"{verified_bill} You are also required to pay Rs 120,000.", ("CALC-1", cse_tuition, "CALC-1"), "fallback"),
+    (f"{verified_bill} You are to pay Rs 120,000.", ("CALC-1", cse_tuition, "CALC-1"), "fallback"),
+    ("The amount you are required to pay is Rs 166,000.", ("CALC-1",), "verified"),
+    (f"{verified_bill} The tuition fee is Rs 120,000.", ("CALC-1", cse_tuition, "CALC-1"), "verified"),
+    (f"You are required to pay Rs 120,000 for tuition. {verified_bill}", (cse_tuition, "CALC-1"), "verified"),
+    (f"You are required to pay the tuition fee of Rs 120,000. {verified_bill}", (cse_tuition, "CALC-1"), "verified"),
+    (f"A tuition fee of Rs 120,000 is payable. {verified_bill}", (cse_tuition, "CALC-1"), "verified"),
+):
+    draft, final, attempts, status, _ = verify_policy_answer(Q4, answer, bill_expression, amount_evidence, sources)
+    check("R134", "separate payable amount through verification", answer, expected,
+          (draft["calc"]["value"], attempts[0]["status"], final["action"], status),
+          draft["calc"]["value"] == 166000 and status == expected
+          and (expected == "verified" or (attempts[0]["status"] == "requested_fact_missing" and final["action"] == "abstain")))
+
+incorrect_rate = "The applicable tuition refund rate is 90%."
+draft, final, attempts, status, correction_prompts = verify_policy_answer(
+    Q_M1, f"{incorrect_rate} {refund_amount_answer}", "150000*0.5", refund_evidence, ("D03-2.1", "CALC-1"),
+    revision=f"The applicable tuition refund rate is 50%. {refund_amount_answer}",
+)
+keep_text = correction_prompts[0].split("Keep these supported statements:", 1)[-1] if correction_prompts and "Keep these supported statements:" in correction_prompts[0] else ""
+check("R135", "withdrawal rate correction", "the calculated refund is right but the stated case rate is wrong",
+      "the wrong rate is excluded from retained claims and is corrected in one attempt",
+      (attempts[0]["status"], status, final["answer"]),
+      status == "corrected_in_1" and attempts[0]["status"] == "requested_fact_missing"
+      and len(correction_prompts) == 1 and incorrect_rate not in keep_text and "rate is 50%" in final["answer"])

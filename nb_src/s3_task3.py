@@ -335,7 +335,7 @@ def withdrawal_periods(question):
     if re.search(rf"\b(?:at|on the day(?: that)?)\s+{SEMESTER_ORIGIN}\b", question, re.I):
         periods.add((0, 0))
     duration = re.compile(
-        rf"\b(?P<within>within\s+(?:the first\s+)?)?(?P<count>{COUNT})[-\s]+(?P<unit>days?|weeks?)\s+"
+        rf"\b(?P<bound>(?:within|after)\s+(?:the first\s+)?|(?:the\s+)?first\s+)?(?P<count>{COUNT})[-\s]+(?P<unit>days?|weeks?)\s+"
         rf"(?:(?:after|since)\s+{SEMESTER_ORIGIN}|(?:of|into)\s+(?:the\s+)?semester)\b", re.I,
     )
     day_number = re.compile(rf"\bon day\s+({COUNT})\s+of\s+(?:the\s+)?semester\b", re.I)
@@ -343,12 +343,26 @@ def withdrawal_periods(question):
         count = match["count"].lower()
         days = NUMBER_WORDS[count] if count in NUMBER_WORDS else float(count.replace(",", ""))
         days *= 7 if match["unit"].lower().startswith("week") else 1
-        periods.add((0 if match["within"] else days, days))
+        bound = (match["bound"] or "").lower()
+        if bound.startswith("after"):
+            periods.add((math.nextafter(days, math.inf), math.inf))
+        else:
+            periods.add((0 if bound else days, days))
     for match in day_number.finditer(question):
         count = match[1].lower()
         day = NUMBER_WORDS[count] if count in NUMBER_WORDS else float(count.replace(",", ""))
         periods.add((day, day))
     return periods
+
+def withdrawal_band_for_period(period, cutoff):
+    first, last = period
+    if last < 0:
+        return "before_start"
+    if 0 <= first and last <= cutoff:
+        return "within_window"
+    if first > cutoff:
+        return "after_window"
+    return None
 
 def withdrawal_refund_details(question, evidence):
     """Apply the retrieved D03 withdrawal band to the requested programme's tuition."""
@@ -364,21 +378,20 @@ def withdrawal_refund_details(question, evidence):
     periods = withdrawal_periods(question)
     if len(periods) != 1:
         return None, "specify when the withdrawal happens relative to the semester start"
-    first, last = periods.pop()
     cutoff = int(window)
-    if first <= cutoff < last:
+    band = withdrawal_band_for_period(periods.pop(), cutoff)
+    if band is None:
         return None, "the stated withdrawal period spans two tuition refund bands"
-    if last < 0:
-        band, rate = "before semester start", before_rate
-    elif last <= cutoff:
-        band, rate = f"first {cutoff} days of the semester", within_rate
-    else:
-        band, rate = f"after day {cutoff}", 0
+    rates = dict(before_start=before_rate, within_window=within_rate, after_window=0)
+    band_label = dict(before_start="before semester start", within_window=f"first {cutoff} days of the semester",
+                      after_window=f"after day {cutoff}")[band]
+    rate = rates[band]
     fees, reason = programme_fees(question, ["tuition"], evidence)
     if fees is None:
         return None, reason
     total = fees["fee_amounts"]["tuition"] * rate / 100
-    return dict(fees, policy_source=source, withdrawal_band=band, rate_percent=rate, total=total), ""
+    return dict(fees, policy_source=source, withdrawal_band=band_label, rate_percent=rate, total=total,
+                withdrawal_schedule=dict(cutoff_days=cutoff, rates=rates)), ""
 
 def U(**kw): return tuple(sorted((k, v) for k, v in kw.items() if v))
 

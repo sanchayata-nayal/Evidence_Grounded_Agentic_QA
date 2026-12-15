@@ -14,7 +14,7 @@ md(r'''# Task 4: Claim-level verification, self-correction and attack resistance
 3. **Claim verdicts.** The judge returns `supported`, `contradicted` or `not_established` and names the exact section or field for each rule. The verifier checks each cited ID, quantity, unit and explicit attribution. A claim about the revised or superseded attendance condonation rule also needs the applicable semester-start scope from D09 §1.1.
 4. **Question premises.** The original question can supply a case fact. In M3 the student submitted the certificate after five working days, and D07 §1.1 gives the three-working-day deadline. The trace records the question premise and the policy citation. A question premise on its own carries no policy-support credit.
 
-**Requested fact.** A monetary question requires a visible amount for the fee, field or total the user asked for. The guard checks table fields and uses the judge's relevance verdict for other policy fees. The late-payment total uses the requested programme's fee row and the charge per billable week in D03 §1.1. A tuition refund uses the programme's tuition and the withdrawal band in D03 §2.1. The answer states the payable total or refund explicitly. An inconsistent or missing result triggers correction.
+**Requested fact.** A monetary question requires a visible amount for the fee, field or total the user asked for. The guard checks table fields and uses the judge's relevance verdict for other policy fees. The late-payment total uses the requested programme's fee row and the charge per billable week in D03 §1.1. A tuition refund uses the programme's tuition and the withdrawal band in D03 §2.1. The guard checks separate statements about the amount due or the refund rate against the same evidence. An inconsistent or missing result triggers correction.
 
 **Correction policy (at most two).** Attempt 1 retrieves extra evidence about the failed claims and regenerates. Attempt 2 uses a stricter prompt. The calculator stays available in both. If neither attempt produces a verified response, the agent abstains. Logs retain the original draft, each attempt and the final response. Only verdicts about the emitted text count toward final support.
 
@@ -30,18 +30,58 @@ lib(r'''def stated_amounts(text):
         amounts.add(float(labelled[1].replace(",", "")))
     return amounts
 
+REFUND_RATE_TOPIC = re.compile(
+    r"\b(?:refund\w*|reimburs\w*|(?:the|your|applicable|actual|current)\s+(?:rate|percentage)|get\b[^.!?]*\bback)\b", re.I,
+)
+REFUND_RATE_CLAUSE_BREAK = re.compile(
+    rf",?\s+(?:and|but|whereas|while|or)\s+(?={PERCENT_VALUE}\s*{PERCENT_UNIT}|(?:before|prior to|within|after)\b)", re.I,
+)
+REFUND_CASE_REFERENCE = re.compile(
+    r"\b(?:this (?:withdrawal|case|student)|for you|your (?:tuition )?refund|"
+    r"(?:you|the student) (?:withdrew|left)|(?:because|since) (?:the )?withdrawal)\b", re.I,
+)
+REFUND_AFTER_DAY = re.compile(rf"\bafter\s+(?:day\s+({COUNT})|(?:the first\s+)?({COUNT})\s+days?)\b", re.I)
+
+def refund_policy_periods(claim):
+    text = claim.replace("-", " ")
+    periods = withdrawal_periods(text)
+    if periods:
+        return periods
+    for match in REFUND_AFTER_DAY.finditer(text):
+        count = (match[1] or match[2]).lower()
+        day = NUMBER_WORDS[count] if count in NUMBER_WORDS else float(count.replace(",", ""))
+        periods.add((math.nextafter(day, math.inf), math.inf))
+    return periods
+
 def refund_statement_ok(answer, rule):
-    """Check the programme and rate when the answer names them with the refund amount."""
+    """Check rates applied to the case and rates stated for other explicit withdrawal windows."""
     programme = rule["fee_source"].removeprefix("T-FEE-")
-    for statement in SENTENCE_BREAK.split(CALC_NOTE.sub(" ", answer)):
-        if not stated_final_amounts(statement, "refund"):
+    schedule = rule.get("withdrawal_schedule")
+    for statement in reply_units(CALC_NOTE.sub(" ", answer)):
+        refund_amounts = stated_final_amounts(statement, "refund")
+        if not refund_amounts and not REFUND_RATE_TOPIC.search(statement):
             continue
-        named, unknown, generic = resolve_programmes(statement)
-        if set(named) - {programme} or unknown or (generic and not programme.startswith("B.Tech")):
-            return False, f"state the tuition refund for {programme}"
-        rates = {value for value, unit in quantities(statement) if unit == "percent"}
-        if rates and rates != {rule["rate_percent"]}:
-            return False, f"state the applicable {rule['rate_percent']:g}% tuition refund rate"
+        if refund_amounts:
+            named, unknown, generic = resolve_programmes(statement)
+            if set(named) - {programme} or unknown or (generic and not programme.startswith("B.Tech")):
+                return False, f"state the tuition refund for {programme}"
+        for claim in REFUND_RATE_CLAUSE_BREAK.split(statement):
+            rates = {value for value, unit in quantities(claim) if unit == "percent"}
+            if not rates:
+                continue
+            expected = rule["rate_percent"]
+            window = "applicable"
+            hypothetical = re.match(r"\s*(?:if|when)\b", claim, re.I)
+            if schedule and not refund_amounts and (hypothetical or not REFUND_CASE_REFERENCE.search(claim)):
+                periods = refund_policy_periods(claim)
+                if periods:
+                    bands = {withdrawal_band_for_period(period, schedule["cutoff_days"]) for period in periods}
+                    if len(bands) != 1 or None in bands:
+                        return False, "give each tuition refund rate with its own withdrawal window"
+                    expected = schedule["rates"][bands.pop()]
+                    window = "verified"
+            if rates != {expected}:
+                return False, f"state the {window} {expected:g}% tuition refund rate"
     return True, ""
 
 def requested_fact_ok(q, answer, calc, verdicts=(), allow_table=True):
@@ -156,7 +196,9 @@ def verify_and_correct(q, draft, evidence, prior=(), allow_table=True):
         STAGE["name"] = "correction"
         bad = [x for x in v["verdicts"] if x["verdict"] != "supported"] or [dict(claim=cur["answer"])]; good = [x["claim"] for x in v["verdicts"] if x["verdict"] == "supported"]
         if not rf_ok and policy_amount:
-            good = [x for x in good if not stated_final_amounts(x)]
+            refund_rule = (cur.get("calc") or {}).get("withdrawal_refund")
+            good = [claim for claim in good if not stated_final_amounts(claim)
+                    and (not refund_rule or refund_statement_ok(claim, refund_rule)[0])]
         keep = ("Keep these supported statements: " + "; ".join(good) + ". ") if good else ""
         need = (f" The answer must state the requested amount ({rf_note}).") if status == "requested_fact_missing" else (f" Extraction problem: {v.get('note')}." if v["status"] in ("extraction_truncated", "no_claims_extracted") else "")
         if attempt == 0:
