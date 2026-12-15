@@ -32,6 +32,8 @@ SYNTHESISE final answer from the merged evidence; amounts come from the calculat
 
 **Clarification after retrieval.** An unresolved step can end the run with one focused request when the evidence for that step shows why a missing user detail matters. For example, the refund rule can be known while the student's programme is still needed to look up tuition. The trace records the step, the question and the evidence that supported asking it. An unsupported request leaves the step unresolved and the normal cycle limit still applies.
 
+**Refund calculations.** For a tuition withdrawal amount, the tool reads the refund bands in D03 §2.1 and selects a band from the time stated relative to the semester start. It validates the formula using the tuition field for the named programme. The tool records the selected rate and source IDs. It rejects a calculation when the period or programme is unresolved.
+
 **Tool contract.** Each tool takes a text query and returns evidence records `{chunk_id, doc_id, text, score}`. The table tool also returns a `status` (`ok`, `not_found`, `ambiguous_programme`, `no_programme_named`, `field_not_specified`) and uses the real row ids of the table chunks (for example `T-FEE-MBA`), so the verifier can resolve every citation. **Routing.** `table` is added by a rule when the question asks for an amount, credits or duration. `sparse` suits exact terms and numbers, `dense` suits paraphrase. **Slot rules** are four hand written checks (hostel curfew needs a year of study, "penalty" needs a violation or policy, "credits" needs a programme, "deadline" needs what it is for). They exist because the planner LLM missed these cases, and they are a limitation: a rule list does not generalise to new topics.''')
 
 lib(r'''COLMAP = [("fee", "tuition_per_semester_inr", r"tuition"), ("fee", "hostel_fee_per_semester_inr", r"hostel"), ("fee", "mess_per_month_inr", r"\bmess"), ("fee", "caution_deposit_inr", r"caution|deposit"),
@@ -250,6 +252,9 @@ FIELD_PAT = [("tuition", r"tuition per semester Rs (\d+)|tuition_per_semester_in
              ("mess", r"mess charge per month Rs (\d+)|mess_per_month_inr = (\d+)"), ("caution", r"caution deposit Rs (\d+)|caution_deposit_inr = (\d+)")]
 ASKED_FIELD = [("tuition", r"\btuition\b"), ("hostel", r"\bhostel\b"), ("mess", r"\bmess\b"), ("caution", r"\b(?:caution|deposit)\b")]
 
+def requested_fee_fields(question):
+    return [label for label, pattern in ASKED_FIELD if re.search(pattern, question, re.I)]
+
 def requests_late_payment_total(question, fields):
     if not fields or not re.search(r"\b(?:late|overdue|delay(?:ed)?|after (?:the )?due date)\b", question, re.I):
         return False
@@ -261,11 +266,11 @@ def requests_late_payment_total(question, fields):
     )
     return not surcharge_only and (len(fields) > 1 or bool(re.search(r"\b(?:total|combined|amount due|amount payable)\b", question, re.I)))
 
-def late_payment_details(question, fields, evidence):
-    """Read the requested fee components and D03 Section 1.1 from the retrieved evidence."""
-    programmes, unknown, _ = resolve_programmes(question)
-    if len(programmes) != 1 or unknown:
-        return None, "the late-payment total needs one identified programme"
+def programme_fees(question, fields, evidence):
+    """Read only the requested fields from one identified programme's retrieved row."""
+    programmes, unknown, generic = resolve_programmes(question)
+    if len(programmes) != 1 or unknown or generic:
+        return None, "the calculation needs one identified programme"
     fee_source = f"T-FEE-{programmes[0]}"
     fee_text = " ".join(c["text"] for c in evidence if c["chunk_id"] == fee_source and c.get("status", "ok") == "ok").replace(",", "")
     amounts = {}
@@ -275,7 +280,13 @@ def late_payment_details(question, fields, evidence):
             if len(values) != 1:
                 return None, f"the retrieved fee row does not establish one {field} amount for {programmes[0]}"
             amounts[field] = values.pop()
+    return dict(fee_source=fee_source, fee_amounts=amounts), ""
 
+def late_payment_details(question, fields, evidence):
+    """Read the requested fee components and D03 Section 1.1 from the retrieved evidence."""
+    fees, reason = programme_fees(question, fields, evidence)
+    if fees is None:
+        return None, reason
     policy_source = "D03-1.1"
     policy_text = " ".join(c["text"] for c in evidence if c["chunk_id"] == policy_source)
     weekly_rate = re.search(rf"\blate fee of Rs\.?\s*({AMOUNT})\s+per week\b", policy_text, re.I)
@@ -293,10 +304,98 @@ def late_payment_details(question, fields, evidence):
         return None, "the delay exceeds the payment window and the policy cancels registration"
 
     charge = float(weekly_rate[1].replace(",", "")) * billable_weeks
-    return dict(fee_source=fee_source, policy_source=policy_source, fee_amounts=amounts, billable_weeks=billable_weeks,
-                weekly_rate=float(weekly_rate[1].replace(",", "")), late_fee=charge, total=sum(amounts.values()) + charge), ""
+    return dict(fees, policy_source=policy_source, billable_weeks=billable_weeks,
+                weekly_rate=float(weekly_rate[1].replace(",", "")), late_fee=charge,
+                total=sum(fees["fee_amounts"].values()) + charge), ""
+
+
+WITHDRAWAL_POLICY = re.compile(
+    rf"\bOn withdrawal before the semester starts,\s*({AMOUNT})\s*%\s+of the tuition fee is refunded\.\s*"
+    rf"On withdrawal within the first (\d+) days of the semester,\s*({AMOUNT})\s*%\s+of the tuition fee is refunded\.\s*"
+    r"No refund is given for withdrawal after (\d+) days\b", re.I,
+)
+SEMESTER_ORIGIN = r"(?:the\s+)?(?:semester (?:starts?|started|begins?|began)|(?:start|beginning) of (?:the\s+)?semester)"
+
+def requests_tuition_refund_amount(question, fields):
+    if "tuition" not in fields or not re.search(r"\b(?:refund\w*|reimburs\w*|get back)\b", question, re.I):
+        return False
+    if re.search(r"\b(?:(?:what|which)\s+(?:is the\s+)?(?:tuition\s+)?(?:refund\s+)?(?:percentage|rate)|how many percent|in percent(?:age)? terms)\b", question, re.I):
+        return False
+    if re.search(r"\b(?:how much|what amount|calculate|compute)\b", question, re.I):
+        return True
+    if re.search(r"\b(?:policy|rules?|rates?|percentage|deadlines?|eligibility|process)\b", question, re.I):
+        return False
+    return asks_for_money(question) or bool(re.search(r"\bwhat\b[^.!?]{0,45}\b(?:tuition refund|refund amount)\b", question, re.I))
+
+def withdrawal_periods(question):
+    """Find the specified day or day range relative to semester start."""
+    periods = set()
+    if re.search(rf"\b(?:before|prior to)\s+{SEMESTER_ORIGIN}\b", question, re.I):
+        periods.add((-1, -1))
+    if re.search(rf"\b(?:at|on the day(?: that)?)\s+{SEMESTER_ORIGIN}\b", question, re.I):
+        periods.add((0, 0))
+    duration = re.compile(
+        rf"\b(?P<within>within\s+(?:the first\s+)?)?(?P<count>{COUNT})[-\s]+(?P<unit>days?|weeks?)\s+"
+        rf"(?:(?:after|since)\s+{SEMESTER_ORIGIN}|(?:of|into)\s+(?:the\s+)?semester)\b", re.I,
+    )
+    day_number = re.compile(rf"\bon day\s+({COUNT})\s+of\s+(?:the\s+)?semester\b", re.I)
+    for match in duration.finditer(question):
+        count = match["count"].lower()
+        days = NUMBER_WORDS[count] if count in NUMBER_WORDS else float(count.replace(",", ""))
+        days *= 7 if match["unit"].lower().startswith("week") else 1
+        periods.add((0 if match["within"] else days, days))
+    for match in day_number.finditer(question):
+        count = match[1].lower()
+        day = NUMBER_WORDS[count] if count in NUMBER_WORDS else float(count.replace(",", ""))
+        periods.add((day, day))
+    return periods
+
+def withdrawal_refund_details(question, evidence):
+    """Apply the retrieved D03 withdrawal band to the requested programme's tuition."""
+    source = "D03-2.1"
+    terms = {m.groups() for c in evidence if c["chunk_id"] == source and c.get("status", "ok") == "ok"
+             for m in WITHDRAWAL_POLICY.finditer(c["text"])}
+    if len(terms) != 1:
+        return None, "the retrieved withdrawal policy must establish one set of tuition refund bands"
+    before, window, within, no_refund_after = terms.pop()
+    before_rate, within_rate = (float(rate.replace(",", "")) for rate in (before, within))
+    if int(window) != int(no_refund_after) or not all(0 <= rate <= 100 for rate in (before_rate, within_rate)):
+        return None, "the retrieved withdrawal policy has inconsistent tuition refund bands"
+    periods = withdrawal_periods(question)
+    if len(periods) != 1:
+        return None, "specify when the withdrawal happens relative to the semester start"
+    first, last = periods.pop()
+    cutoff = int(window)
+    if first <= cutoff < last:
+        return None, "the stated withdrawal period spans two tuition refund bands"
+    if last < 0:
+        band, rate = "before semester start", before_rate
+    elif last <= cutoff:
+        band, rate = f"first {cutoff} days of the semester", within_rate
+    else:
+        band, rate = f"after day {cutoff}", 0
+    fees, reason = programme_fees(question, ["tuition"], evidence)
+    if fees is None:
+        return None, reason
+    total = fees["fee_amounts"]["tuition"] * rate / 100
+    return dict(fees, policy_source=source, withdrawal_band=band, rate_percent=rate, total=total), ""
 
 def U(**kw): return tuple(sorted((k, v) for k, v in kw.items() if v))
+
+def refund_operand_facts(value, rule):
+    """Allow tuition from the selected row and the applicable refund rate."""
+    out = []
+    if value == rule["fee_amounts"]["tuition"]:
+        out.append((U(Rs=1), "tuition", rule["fee_source"]))
+    rate = rule["rate_percent"]
+    if value == rate / 100:
+        out.append((U(), "percent as fraction", rule["policy_source"]))
+    if value == rate:
+        out.append((U(pct=1), "percent", rule["policy_source"]))
+    if value == 100:
+        out.append((U(), "constant 100", "constant"))
+    return out
+
 def operand_facts(val, question, evid):
     """Candidate (unit, label, source) readings of one operand. Units: Rs, Rs per week, percentage points (pct), fraction, count, constants."""
     out = []; same = lambda x: abs(float(x) - val) < 1e-9 * max(1, abs(val))
@@ -336,15 +435,27 @@ def _unit_eval(n, pick, it):
     return (U(**r), None)
 def run_calculation(expr, question, evid):
     """Validate a calculation against its sources: operands come from the evidence or the question, the units combine to an amount in Rs,
-    and every requested money field is used. Check late-payment totals against the applicable charge and payment window."""
+    and every requested money field is used. Apply the retrieved policy to late-payment totals and tuition refunds."""
     rec = dict(expression=expr, status="rejected", value=None, operands=[], sources={}, readings=[])
     try:
         tree = ast.parse(expr.replace(",", "").replace("%", "/100").strip(), mode="eval"); ops = list(_dfs_consts(tree.body)); val = safe_calc(expr)
     except Exception as e: rec["reason"] = f"invalid expression: {e}"; return rec
     rec["operands"] = ops
-    asked = [lab for lab, rx in ASKED_FIELD if re.search(rx, question, re.I)]
-    late_payment = None
-    if requests_late_payment_total(question, asked):
+    asked = requested_fee_fields(question)
+    late_payment, refund = None, None
+    if requests_tuition_refund_amount(question, asked):
+        if asked != ["tuition"]:
+            rec["reason"] = "the withdrawal percentage applies to tuition only"
+            return rec
+        refund, reason = withdrawal_refund_details(question, evid)
+        if refund is None:
+            rec["reason"] = reason
+            return rec
+        rec["withdrawal_refund"] = refund
+        if round(val, 2) != round(refund["total"], 2):
+            rec["reason"] = f"the applicable {refund['rate_percent']:g}% tuition refund is Rs {refund['total']:g}"
+            return rec
+    elif requests_late_payment_total(question, asked):
         late_payment, why = late_payment_details(question, asked, evid)
         if late_payment is None:
             rec["reason"] = why
@@ -355,7 +466,13 @@ def run_calculation(expr, question, evid):
                              f"Rs {late_payment['late_fee']:g} for {late_payment['billable_weeks']} billable week(s)")
             return rec
 
-    facts = [operand_facts(o, question, evid) for o in ops]
+    zero_refund = refund is not None and refund["rate_percent"] == 0 and val == 0 and isinstance(tree.body, ast.Constant)
+    if zero_refund:
+        facts = [[(U(Rs=1), "no refund", refund["policy_source"])]]
+    elif refund:
+        facts = [refund_operand_facts(o, refund) for o in ops]
+    else:
+        facts = [operand_facts(o, question, evid) for o in ops]
     if late_payment:
         for operand, readings in zip(ops, facts):
             if operand == late_payment["billable_weeks"]:
@@ -365,7 +482,9 @@ def run_calculation(expr, question, evid):
     for pick in itertools.product(*[fs[:6] for fs in facts]):
         res = _unit_eval(tree, [(p[0], p[1]) for p in pick], iter(range(len(pick))))
         if res is None or res[0] != U(Rs=1): continue
-        if any(lab not in {p[1] for p in pick} for lab in asked): continue
+        if not zero_refund and any(lab not in {p[1] for p in pick} for lab in asked): continue
+        if refund and not any(p[2] == refund["policy_source"] for p in pick):
+            continue
         if late_payment:
             if any((U(Rs=1), field, late_payment["fee_source"]) not in pick for field in asked):
                 continue
@@ -377,7 +496,9 @@ def run_calculation(expr, question, evid):
                sources={str(o): [p[2]] for o, p in zip(ops, best)}); return rec
 
 FMT_CALC = ('Return JSON: {"answer": string, "cited_ids": [string], "action": "answer"|"clarify"|"abstain", "calculation": string}. '
-            'In "calculation" put ONE arithmetic expression (digits and + - * / ( ) only, e.g. 150000*0.5) that gives the final amount requested, using values from the evidence or the question. State the final amount with currency in the answer itself. Leave calculation empty for lookups or non-answers.')
+            'In "calculation" put ONE arithmetic expression (digits and + - * / ( ) only, e.g. 150000*0.5) that gives the final amount requested, using values from the evidence or the question. '
+            'For tuition withdrawal, apply the rate for the stated timing and programme. Enter "0" if the policy gives no tuition refund. '
+            'State the final payable total or tuition refund with currency in the answer itself. Leave calculation empty for other lookups or non-answers.')
 
 def generate(q, evid, prior=(), feedback="", strict=False, calc=False):
     extra = ("EARLIER FINDINGS: " + " | ".join(prior) + "\n" if prior else "") + feedback
@@ -385,7 +506,7 @@ def generate(q, evid, prior=(), feedback="", strict=False, calc=False):
     r = llm(build_prompt(q, evid, extra, FMT_CALC if calc else None), sysm, 400)
     act = r.get("action") if r.get("action") in ACTIONS else ("abstain" if not r else "answer")
     ans = as_str(r.get("answer")); expr = as_str(r.get("calculation")) if calc and act == "answer" else ""; crec = None
-    if re.search(r"\d", expr) and re.search(r"[-+*/]", expr):
+    if expr.strip() == "0" or (re.search(r"\d", expr) and re.search(r"[-+*/%]", expr)):
         crec = call_tool("calculator", run_calculation, expr, q, evid)
         if crec["status"] == "ok" and crec["value"] in rs_amounts(ans) and not shown_calculation(ans, crec):
             ans += f" [Calculated: {expr} = {crec['value']}]"

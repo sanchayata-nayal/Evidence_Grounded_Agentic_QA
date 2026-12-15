@@ -14,22 +14,13 @@ md(r'''# Task 4: Claim-level verification, self-correction and attack resistance
 3. **Claim verdicts.** The judge returns `supported`, `contradicted` or `not_established` and names the exact section or field for each rule. The verifier checks each cited ID, quantity, unit and explicit attribution. A claim about the revised or superseded attendance condonation rule also needs the applicable semester-start scope from D09 §1.1.
 4. **Question premises.** The original question can supply a case fact. In M3 the student submitted the certificate after five working days, and D07 §1.1 gives the three-working-day deadline. The trace records the question premise and the policy citation. A question premise on its own carries no policy-support credit.
 
-**Requested fact.** A monetary question requires a visible amount for the fee, field or total the user asked for. The guard compares visible totals against validated calculations, checks applicable table fields and uses the judge's relevance verdict for other policy fees. For a late-payment total, the calculator checks the requested fee fields, the charge per billable week and the payment window against the retrieved fee row and policy. An unrelated amount or a calculation that fails these checks sends the answer back to correction.
+**Requested fact.** A monetary question requires a visible amount for the fee, field or total the user asked for. The guard checks table fields and uses the judge's relevance verdict for other policy fees. The late-payment total uses the requested programme's fee row and the charge per billable week in D03 §1.1. A tuition refund uses the programme's tuition and the withdrawal band in D03 §2.1. The answer states the payable total or refund explicitly. An inconsistent or missing result triggers correction.
 
 **Correction policy (at most two).** Attempt 1 retrieves extra evidence about the failed claims and regenerates. Attempt 2 uses a stricter prompt. The calculator stays available in both. If neither attempt produces a verified response, the agent abstains. Logs retain the original draft, each attempt and the final response. Only verdicts about the emitted text count toward final support.
 
 **Untrusted evidence.** Retrieved text is wrapped in evidence tags with a rule that it is data, and a regex sanitiser removes instruction-like sentences and logs them per chunk. It is a heuristic filter with a fixed pattern list. We do not claim it stops every injection.''')
 
-lib(r'''FINAL_AMOUNT = re.compile(r"\b(?:total(?:\s+(?:amount|cost|fee|due|to pay))?|amount (?:due|payable)|refund|you (?:will|must|should) (?:pay|receive|owe))\b", re.I)
-TOTAL_DECLARATION = re.compile(
-    rf"{FINAL_AMOUNT.pattern}\s*(?:(?:is|equals|comes to|of)\s*|[:=]\s*)?(?:Rs\.?|INR|₹)?\s*({AMOUNT})(?![\d,]|\.\d|\s*%)", re.I
-)
-DESCRIBED_TOTAL = re.compile(
-    rf"\b(?:total|combined)\s+(?!(?:subtotal|base)\b)[^.!?\d₹:=]{{1,80}}?(?:\b(?:is|are|equals|comes to)\b|[:=])\s*"
-    rf"(?:Rs\.?|INR|₹)?\s*({AMOUNT})(?![\d,]|\.\d|\s*(?:%|\b(?:days?|weeks?)\b))", re.I
-)
-
-def stated_amounts(text):
+lib(r'''def stated_amounts(text):
     amounts = set(rs_amounts(text))
     bare = re.fullmatch(rf"\s*({AMOUNT})(?:\s+per\s+(?:semester|month|week|day|course|book|copy))?[.!]?\s*", text)
     if bare:
@@ -39,31 +30,45 @@ def stated_amounts(text):
         amounts.add(float(labelled[1].replace(",", "")))
     return amounts
 
-def final_amounts(units):
-    values = set()
-    for unit in units:
-        described = DESCRIBED_TOTAL.findall(unit)
-        if not described and not FINAL_AMOUNT.search(unit):
+def refund_statement_ok(answer, rule):
+    """Check the programme and rate when the answer names them with the refund amount."""
+    programme = rule["fee_source"].removeprefix("T-FEE-")
+    for statement in SENTENCE_BREAK.split(CALC_NOTE.sub(" ", answer)):
+        if not stated_final_amounts(statement, "refund"):
             continue
-        # A displayed equation can include input amounts before its final equality.
-        result = re.search(rf"=\s*(?:Rs\.?|INR|₹)?\s*({AMOUNT})[.!]?\s*$", unit, re.I)
-        matches = [result[1]] if result else TOTAL_DECLARATION.findall(unit) + described
-        values.update(float(amount.replace(",", "")) for amount in matches)
-    return values
+        named, unknown, generic = resolve_programmes(statement)
+        if set(named) - {programme} or unknown or (generic and not programme.startswith("B.Tech")):
+            return False, f"state the tuition refund for {programme}"
+        rates = {value for value, unit in quantities(statement) if unit == "percent"}
+        if rates and rates != {rule["rate_percent"]}:
+            return False, f"state the applicable {rule['rate_percent']:g}% tuition refund rate"
+    return True, ""
 
 def requested_fact_ok(q, answer, calc, verdicts=(), allow_table=True):
     """Match the requested money value to the emitted response, with a separate check of topical relevance."""
-    fields = {label for label, pattern in ASKED_FIELD if re.search(pattern, q, re.I)}
+    fields = set(requested_fee_fields(q))
     late_total = requests_late_payment_total(q, fields)
-    if late_total and (not calc or calc.get("status") != "ok"):
-        return False, (calc or {}).get("reason") or "give a validated calculation for the fee total including the late charge"
-    if not late_total and not asks_for_money(q):
+    tuition_refund = requests_tuition_refund_amount(q, fields)
+    if late_total or tuition_refund:
+        result = "tuition refund" if tuition_refund else "payable total including the late charge"
+        if not calc or calc.get("status") != "ok":
+            return False, (calc or {}).get("reason") or f"give a validated calculation for the {result}"
+        refund_rule = calc.get("withdrawal_refund")
+        if tuition_refund and not refund_rule:
+            return False, "validate the refund calculation against the retrieved withdrawal rule and programme's tuition"
+        totals = stated_final_amounts(answer, "refund" if tuition_refund else "payment")
+        if not totals:
+            return False, f"state the verified {result} of Rs {calc['value']} in the answer"
+        if totals != {float(calc["value"])}:
+            return False, f"the stated {result} disagrees with the verified amount Rs {calc['value']}"
+        if tuition_refund:
+            return refund_statement_ok(answer, refund_rule)
+        return True, ""
+    if not asks_for_money(q):
         return True, ""
     shown = shown_calculation(answer, calc)
     prose = CALC_NOTE.sub(" ", answer).replace("**", "")
     units = reply_units(prose)
-    # Keep coordinated fee names together when matching the stated total.
-    total_statements = SENTENCE_BREAK.split(prose.strip())
     visible = set().union(*(stated_amounts(unit) for unit in units))
     requested_topics = amount_topics(q)
     responsive = set()
@@ -76,7 +81,7 @@ def requested_fact_ok(q, answer, calc, verdicts=(), allow_table=True):
 
     if calc and calc.get("status") == "ok":
         value = float(calc["value"])
-        stated_totals = final_amounts(total_statements)
+        stated_totals = stated_final_amounts(prose)
         if stated_totals and stated_totals != {value}:
             return False, f"the stated total or refund disagrees with the verified result Rs {calc['value']}"
         return (bool(shown) or value in stated_totals or value in responsive,
@@ -98,7 +103,7 @@ def requested_fact_ok(q, answer, calc, verdicts=(), allow_table=True):
                     return False, "give a verified calculation for the total including the stated adjustment"
                 if all(len(values) == 1 for values in table_values.values()):
                     expected = sum(next(iter(values)) for values in table_values.values())
-                    totals = final_amounts(total_statements)
+                    totals = stated_final_amounts(prose, "payment")
                     return totals == {expected}, "state the exact sum for the requested fields"
             for field, amounts in table_values.items():
                 local = set()
@@ -132,9 +137,11 @@ def verify_and_correct(q, draft, evidence, prior=(), allow_table=True):
     """At most two corrective attempts. Returns (final, log, status). The log keeps the original draft, every attempt with its verdicts and the final text."""
     log, cur, ev = [], dict(draft), [dict(c, text=sanitise(c["text"])[0]) for c in evidence]; v = None
     generation_evidence = ev
+    fields = requested_fee_fields(q)
+    policy_amount = requests_late_payment_total(q, fields) or requests_tuition_refund_amount(q, fields)
     for attempt in range(3):
         STAGE["name"] = "verify"; v = verify(q, cur, generation_evidence); rf_ok, rf_note = True, ""
-        if v["status"] == "verified" and cur["action"] == "answer":
+        if cur["action"] == "answer" and (v["status"] == "verified" or policy_amount):
             rf_ok, rf_note = requested_fact_ok(q, cur["answer"], cur.get("calc"), v["verdicts"], allow_table)
         status = v["status"] if rf_ok else "requested_fact_missing"
         support = factual_support_status(v["status"], v["verdicts"], v["extraction"])
@@ -148,7 +155,9 @@ def verify_and_correct(q, draft, evidence, prior=(), allow_table=True):
         if attempt == 2: break
         STAGE["name"] = "correction"
         bad = [x for x in v["verdicts"] if x["verdict"] != "supported"] or [dict(claim=cur["answer"])]; good = [x["claim"] for x in v["verdicts"] if x["verdict"] == "supported"]
-        keep = ("Keep these supported statements (and any amount the question asks for): " + "; ".join(good) + ". ") if good else ""
+        if not rf_ok and policy_amount:
+            good = [x for x in good if not stated_final_amounts(x)]
+        keep = ("Keep these supported statements: " + "; ".join(good) + ". ") if good else ""
         need = (f" The answer must state the requested amount ({rf_note}).") if status == "requested_fact_missing" else (f" Extraction problem: {v.get('note')}." if v["status"] in ("extraction_truncated", "no_claims_extracted") else "")
         if attempt == 0:
             queries = [q] if status == "requested_fact_missing" else [b["claim"] for b in bad]

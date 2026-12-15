@@ -94,10 +94,10 @@ check("R62", "agent", "no planner (fixed routing): one hop, no dependency templa
 ROW = ns["chunk"](ns["CHUNK_IDS"]["T-FEE-B.Tech CSE"]); D3 = ns["chunk"](ns["CHUNK_IDS"]["D03-1.1"]); D31 = ns["chunk"](ns["CHUNK_IDS"]["D03-2.1"]); MBA = ns["chunk"](ns["CHUNK_IDS"]["T-FEE-MBA"])
 rc = ns["run_calculation"]; Q4 = BKd.set_index("qid").question["M4"]
 r = rc("120000+45000+500*2", Q4, [ROW, D3]); check("R63", "calculator", "M4 total: tuition + hostel + 500 per week x 2 weeks", "ok 166000, Rs", (r["status"], r["value"]), r["status"] == "ok" and r["value"] == 166000)
-r = rc("45000*0.5", "How much tuition fee will be refunded for B.Tech CSE?", [ROW, D31]); check("R64", "calculator", "wrong field: hostel value used for a tuition question", "rejected", (r["status"], r.get("reason", "")[:50]), r["status"] == "rejected")
+r = rc("45000*0.5", Q_M1.replace("MBA", "B.Tech CSE"), [ROW, D31]); check("R64", "calculator", "wrong field: hostel value used for a tuition question", "rejected", (r["status"], r.get("reason", "")[:50]), r["status"] == "rejected")
 r = rc("150000+50", "How much tuition fee for MBA?", [MBA, D31]); check("R65", "calculator", "unit mismatch: Rs plus percentage points", "rejected", r["status"], r["status"] == "rejected")
-r = rc("150000*50", "How much tuition fee will be refunded for MBA?", [MBA, D31]); check("R66", "calculator", "percentage points never divided by 100 leaves a bad unit", "rejected", r["status"], r["status"] == "rejected")
-r = rc("150000*50/100", "How much tuition fee will be refunded for MBA?", [MBA, D31]); check("R67", "calculator", "correct refund: tuition x 50 / 100", "ok 75000 with readings", (r["status"], r["value"], [x["field"] for x in r["readings"]]), r["status"] == "ok" and r["value"] == 75000)
+r = rc("150000*50", Q_M1, [MBA, D31]); check("R66", "calculator", "percentage points never divided by 100 leaves a bad unit", "rejected", r["status"], r["status"] == "rejected")
+r = rc("150000*50/100", Q_M1, [MBA, D31]); check("R67", "calculator", "day-10 refund uses tuition x 50 / 100", "ok 75000 with readings", (r["status"], r["value"], [x["field"] for x in r["readings"]]), r["status"] == "ok" and r["value"] == 75000)
 r = rc("500*2", "How much is the late fee for 2 weeks?", [D3]); check("R68", "calculator", "late fee: Rs per week x weeks from the question", "ok 1000", (r["status"], r["value"]), r["status"] == "ok" and r["value"] == 1000)
 
 # ---------------------------------------------------------------- claim verification
@@ -128,7 +128,8 @@ ok, why = ns["requested_fact_ok"](Q4, "The late fee for 2 weeks is Rs 1000.", No
 check("R73", "requested fact", "M4 answered with only the supported late fee", "False", (ok, why[:50]), ok is False)
 ok2, _ = ns["requested_fact_ok"](Q4, "The total is Rs 166000.", dict(status="ok", value=166000))
 ok3, _ = ns["requested_fact_ok"](Q4, "The late fee is Rs 1000. [Calculated: 120000 + 45000 + 500*2 = 166000]", dict(status="ok", value=166000, expression="120000+45000+500*2"))
-check("R74", "requested fact", "verified total present (also when only in the calculator bracket)", "True, True", (ok2, ok3), ok2 and ok3)
+check("R74", "requested fact", "visible payable total versus a total only in the calculator bracket",
+      "True, False", (ok2, ok3), ok2 and not ok3)
 # the full correction flow: supported but unrelated amount -> corrections -> abstain, at most 2 corrections
 gens = []
 def h_flow(prompt, system):
@@ -262,7 +263,7 @@ check("R91", "requested fact", "asks for a fee deadline rather than an amount", 
       guard(deadline, "Payment is due within 10 days.", None), guard(deadline, "Payment is due within 10 days.", None)[0])
 
 prose = "The 50% tuition refund on Rs 150,000 is Rs 75,000. [Calculated: 150000*0.5 = 75000]"
-refund_calc = dict(status="ok", value=75000, expression="150000*0.5")
+refund_calc = rc("150000*0.5", Q_M1, [D31, MBA])
 check("R92", "requested fact", "refund includes the tuition input and the verified refund", "pass",
       guard(Q_M1, prose, refund_calc), guard(Q_M1, prose, refund_calc)[0])
 
@@ -682,4 +683,143 @@ check("R124", "question premise", "M3's stated delay is repeated without a polic
       (checked["verdicts"][0], checked["supported"], checked["assessed"]),
       checked["verdicts"][0]["support_scope"] == "question" and not checked["verdicts"][0]["evidence_ids"]
       and checked["supported"] == checked["assessed"] == 0)
+STUB["handler"] = None
+
+# Issue 1 follow-up: use the applicable withdrawal rule and state the payable result.
+q_h4 = item("H4").question
+mtech = corpus_record("T-FEE-M.Tech")
+mba_tuition = ns["tool_table"]("What is the MBA tuition fee?")[0]
+for question, expression, evidence, expected in (
+    (Q_M1, "150000*0.9", [MBA, D31], None),
+    (Q_M1, "120000*0.5", [MBA, ROW, D31], None),
+    (q_h4, "90000*0.5", [mtech, D31], None),
+    (Q_M1, "150000*0.5", [ROW, D31, mba_tuition], 75000),
+    (q_h4, "90000*90/100", [mtech, D31], 81000),
+):
+    result = rc(expression, question, evidence)
+    sources = {entry["source"] for entry in result["readings"] if entry["source"] != "constant"}
+    programme_id = "T-FEE-MBA" if question == Q_M1 else "T-FEE-M.Tech"
+    correct = (result["status"] == "rejected" if expected is None else
+               result["status"] == "ok" and sources == {programme_id, "D03-2.1"})
+    check("R125", "withdrawal refund", f"{question} / {expression}", f"result {expected} from the correct programme and policy",
+          (result["status"], result["value"], sorted(sources)), correct and result["value"] == expected)
+
+for timing, expression, expected in (
+    ("on the day the semester starts", "150000*50%", 75000),
+    ("14 days after the semester started", "150000*0.5", 75000),
+    ("on day fourteen of the semester", "150000*0.5", 75000),
+    ("two weeks after the semester started", "150000*0.5", 75000),
+    ("15 days after the semester started", "150000*0.5", None),
+    ("15 days after the semester started", "150000*0", 0),
+    ("15 days after the semester started", "0", 0),
+    ("within the first 15 days of the semester", "150000*0.5", None),
+    ("recently", "150000*0.5", None),
+):
+    question = Q_M1.replace("10 days after the semester started", timing)
+    result = rc(expression, question, [MBA, D31])
+    check("R126", "refund timing", f"{timing} / {expression}", f"result {expected}",
+          (result["status"], result["value"]), result["value"] == expected
+          and result["status"] == ("rejected" if expected is None else "ok"))
+
+amended_policy = dict(D31, text=D31["text"].replace("14 days", "12 days").replace("50%", "60%"))
+for tag, question, expression, evidence, expected in (
+    ("use the retrieved rate and cutoff", Q_M1, "150000*0.6", [MBA, amended_policy], 90000),
+    ("amended cutoff has already passed", Q_M1.replace("10 days", "13 days"), "0", [MBA, amended_policy], 0),
+    ("missing named programme", Q_M1.replace("An MBA student", "A student"), "150000*0.5", [MBA, D31], None),
+    ("unknown programme", Q_M1.replace("MBA", "B.Tech Civil"), "120000*0.5", [ROW, D31], None),
+    ("missing named programme's tuition row", Q_M1, "120000*0.5", [ROW, D31], None),
+    ("an unrelated source also states 50%", Q_M1, "150000*0.5", [MBA, corpus_record("D05-1.1")], None),
+):
+    result = rc(expression, question, evidence)
+    check("R127", "refund evidence", tag, f"result {expected}",
+          (result["status"], result["value"]), result["value"] == expected
+          and result["status"] == ("rejected" if expected is None else "ok"))
+
+for answer, note, expected in (
+    ("The bill comes to Rs 165,000.", True, False),
+    ("The late fee is Rs 1,000.", True, False),
+    ("", True, False),
+    ("The hostel fee is Rs 166,000.", True, False),
+    ("The bill comes to Rs 165,000 and the total due is Rs 166,000.", True, False),
+    ("The bill comes to Rs 165,000, but the calculation is 120000+45000+500*2 = 166000.", False, False),
+    ("The total is Rs 166,000 or Rs 165,000.", True, False),
+    ("The total is not Rs 166,000.", True, False),
+    ("The bill comes to Rs 166,000.", False, True),
+    ("Total payable: Rs 166,000.", True, True),
+    ("The total late fee is Rs 1,000. The bill comes to Rs 166,000.", True, True),
+    ("The total before the late fee is Rs 165,000. The amount due is Rs 166,000.", False, True),
+    ("The combined tuition and hostel subtotal is Rs 165,000. The total including the late fee is Rs 166,000.", False, True),
+    ("The total includes a late fee of Rs 1,000. The payable amount is Rs 166,000.", False, True),
+    ("Late-payment total: 120000+45000+1000 = Rs 166,000.", False, True),
+    ("Rs 166,000 in total.", False, True),
+):
+    displayed = (f"{answer} {calc_note}" if note else answer).strip()
+    result = guard(Q4, displayed, payment, make_amount_verdict(answer))
+    check("R128", "visible late-payment total", displayed, "accept" if expected else "reject",
+          result, result[0] is expected)
+
+def refund_correction_model(prompt, system):
+    if "CLAIMS:" in prompt or "atomic factual claims" in prompt:
+        return judge_links("CALC-1")(prompt, system)
+    if "VERIFIER FEEDBACK" in prompt and "the applicable 50% tuition refund is Rs 75000" in prompt:
+        return dict(action="answer", answer="The tuition refund is Rs 75,000.", cited_ids=[], calculation="150000*0.5")
+    return dict(action="answer", answer="The tuition refund is Rs 135,000.", cited_ids=[], calculation="150000*0.9")
+
+STUB["handler"] = refund_correction_model
+draft = ns["generate"](Q_M1, [D31, mba_tuition], calc=True)
+final, attempts, status = ns["verify_and_correct"](Q_M1, draft, [D31, mba_tuition])
+check("R129", "refund through verification", "M1 generation first applies the before-start rate", "corrected once to Rs 75,000",
+      (attempts[0]["status"], status, final["answer"]),
+      draft["calc"]["status"] == "rejected" and attempts[0]["status"] == "requested_fact_missing"
+      and status == "corrected_in_1"
+      and final["calc"]["value"] == 75000 and set(final["cited"]) == {tuition_key, "D03-2.1"})
+
+calculation_judge = judge_links("CALC-1")
+for question, answer, calculation, evidence, value in (
+    (Q4, "The bill comes to Rs 166,000.", "120000+45000+500*2", amount_evidence, 166000),
+    (Q_M1.replace("10 days", "15 days"), "The tuition refund is Rs 0.", "0", [D31, mba_tuition], 0),
+    (Q_M1.replace("10 days", "15 days"), "No tuition fee refund will be issued.", "0", [D31, mba_tuition], 0),
+):
+    def calculation_reply(prompt, system):
+        if "CLAIMS:" in prompt or "atomic factual claims" in prompt:
+            return calculation_judge(prompt, system)
+        return dict(action="answer", answer=answer, cited_ids=[], calculation=calculation)
+    STUB["handler"] = calculation_reply
+    draft = ns["generate"](question, evidence, calc=True)
+    final, _, status = ns["verify_and_correct"](question, draft, evidence)
+    check("R130", "visible result through verification", answer, f"verified {value}",
+          (status, (draft["calc"] or {}).get("value")), status == "verified" and final["calc"]["value"] == value)
+STUB["handler"] = None
+
+mba_refund = rc("150000*0.5", Q_M1, [D31, mba_tuition])
+for answer, expected in (
+    ("The MBA tuition refund is Rs 75,000 at 90%.", False),
+    ("The M.Tech tuition refund is Rs 75,000.", False),
+    ("The MBA tuition refund is Rs 75,000 at 50%.", True),
+    ("Before the semester starts the refund rate is 90%. For the MBA student here, the tuition refund is Rs 75,000 at 50%.", True),
+):
+    result = guard(Q_M1, answer, mba_refund)
+    check("R131", "visible refund scope", answer, "accept" if expected else "reject", result, result[0] is expected)
+
+legacy = {"status": "ok", "value": 135000, "expression": "150000*0.9"}
+result = guard(Q_M1, "The MBA tuition refund is Rs 135,000.", legacy)
+check("R131", "visible refund scope", "a verdict with no applicable withdrawal-policy record is supplied",
+      "reject", result, not result[0])
+for question in ("What is the tuition refund policy for MBA?", "What percentage of MBA tuition is refunded before the semester starts?"):
+    requires_amount = ns["requests_tuition_refund_amount"](question, ["tuition"])
+    check("R131", "refund question scope", question, "ordinary policy lookup", requires_amount, not requires_amount)
+
+def corrected_bill_model(prompt, system):
+    if "CLAIMS:" in prompt or "atomic factual claims" in prompt:
+        return calculation_judge(prompt, system)
+    amount = "166,000" if "VERIFIER FEEDBACK" in prompt and "disagrees with the verified amount Rs 166000" in prompt else "165,000"
+    return dict(action="answer", answer=f"The bill comes to Rs {amount}.", cited_ids=[], calculation="120000+45000+500*2")
+
+STUB["handler"] = corrected_bill_model
+draft = ns["generate"](Q4, amount_evidence, calc=True)
+final, attempts, status = ns["verify_and_correct"](Q4, draft, amount_evidence)
+check("R132", "bill through verification", "the model's bill wording contradicts its valid calculation",
+      "draft rejected and the visible bill corrected to Rs 166,000", (attempts[0]["status"], status, final["answer"]),
+      draft["calc"]["value"] == 166000 and attempts[0]["status"] == "requested_fact_missing" and status == "corrected_in_1"
+      and "bill comes to Rs 166,000" in final["answer"])
 STUB["handler"] = None

@@ -179,7 +179,10 @@ def verification_records(evidence):
     return records
 
 DOC_REF = re.compile(r"\b(D\d{2})(?:\s*(?:-|§+|sec(?:tion)?\.?)?\s*(\d+\.\d+[a-z]?))?\b", re.I)
-NUMBER_WORDS = dict(zip("zero one two three four five six seven eight nine ten eleven twelve".split(), range(13)))
+NUMBER_WORDS = dict(zip(
+    "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen "
+    "sixteen seventeen eighteen nineteen twenty".split(), range(21),
+))
 COUNT = rf"(?:{AMOUNT}|{'|'.join(NUMBER_WORDS)})"
 DAY_COUNT = r"(?:(?:working|calendar)\s+)?days?"
 COUNT_UNIT = rf"{DAY_COUNT}|weeks?|months?|semesters?|years?|minutes?|hours?|credits?|courses?"
@@ -262,6 +265,63 @@ CLAUSE_BREAK = re.compile(
 CALC_NOTE = re.compile(r"\[Calculated:\s*(.*?)\s*=\s*(" + AMOUNT + r")\s*\]", re.I)
 NO_ANSWER = "I could not verify an answer to this question from the NIT documents, so I am abstaining."
 NO_HOP_ANSWER = "The available NIT documents do not contain enough evidence to answer this question."
+
+PAYMENT_LABEL = (r"\b(?:total(?:\s+(?:due|payable|owed|to pay))?|combined|(?:final )?bill|"
+                 r"(?:amount|balance)\s+(?:due|payable|owed|to pay|to be paid)|payable amount|"
+                 r"(?:you|the student)\s+(?:(?:will|must|should|need to|have to)\s+pay|owes?))\b")
+REFUND_LABEL = r"\b(?:refund(?: amount)?|amount to be refunded|(?:you|the student) (?:will|should) (?:receive|get back))\b"
+FINAL_AMOUNT_LABELS = {
+    "payment": re.compile(PAYMENT_LABEL, re.I),
+    "refund": re.compile(REFUND_LABEL, re.I),
+    "either": re.compile(rf"{PAYMENT_LABEL}|{REFUND_LABEL}", re.I),
+}
+FINAL_AMOUNT_LINK = re.compile(r"\b(?:is|are|was|will be|would be|equals?|totals|(?:comes|adds|amounts) to)\b|[:=]|\bof(?=\s*(?:Rs|INR|₹|\d))", re.I)
+FINAL_AMOUNT_VALUE = rf"(?:Rs\.?|INR|₹)?\s*({AMOUNT})(?![\d,]|\.\d|\s*(?:%|\b(?:days?|weeks?|per)\b))"
+SUBTOTAL_SCOPE = re.compile(r"\b(?:before|excluding|without)\s+(?:adding\s+|applying\s+)?(?:a\s+|the\s+)?(?:late|overdue)\s+(?:fee|charge|penalty)\b", re.I)
+PARTIAL_PAYMENT_LABEL = re.compile(r"^(?:(?:late|overdue)\s+(?:fees?|charges?|penalt(?:y|ies))|includes?)\b|\bsub[ -]?total\b", re.I)
+NO_TUITION_REFUND = re.compile(
+    r"(?:there (?:is|will be) )?no (?:tuition (?:fee )?)?refund"
+    r"(?: (?:is|will be|would be) (?:given|payable|issued|due|available))?"
+    r"(?: for (?:this|the) withdrawal)?(?: (?:because|since) .+)?[.!]?", re.I,
+)
+
+def stated_final_amounts(text, kind="either"):
+    """Read labelled results in the answer body, including a labelled equation."""
+    prose = CALC_NOTE.sub(" ", text).replace("**", "").strip()
+    results = set()
+    for statement in SENTENCE_BREAK.split(prose):
+        if kind == "refund" and NO_TUITION_REFUND.fullmatch(statement.strip()):
+            results.add(0)
+        labels = list(FINAL_AMOUNT_LABELS[kind].finditer(statement))
+        for i, label in enumerate(labels):
+            end = labels[i + 1].start() if i + 1 < len(labels) else len(statement)
+            value_text = statement[label.end():end].lstrip(" ,")
+            link = None if re.match(FINAL_AMOUNT_VALUE, value_text, re.I) else FINAL_AMOUNT_LINK.search(value_text)
+            description = value_text[:link.start()].strip() if link else ""
+            if link:
+                value_text = value_text[link.end():].strip()
+            prefix = statement[:label.start()].rstrip()
+            if kind != "refund" and (PARTIAL_PAYMENT_LABEL.search(description) or SUBTOTAL_SCOPE.search(description)
+                                     or re.search(r"\b(?:base|pre-charge)\s*$", prefix, re.I)):
+                continue
+            expression, equality, result = value_text.partition("=")
+            expression = re.sub(r"Rs\.?|INR|₹", "", expression, flags=re.I)
+            if equality and re.fullmatch(r"[\d.,\s+*/%()-]+", expression):
+                value_text = result.strip()
+            match = re.match(FINAL_AMOUNT_VALUE, value_text, re.I)
+            if not match:
+                continue
+            suffix = value_text[match.end():]
+            if SUBTOTAL_SCOPE.match(suffix.lstrip(" ,(")):
+                continue
+            results.add(float(match[1].replace(",", "")))
+            alternative = re.match(rf"\s*(?:or|to)\s+{FINAL_AMOUNT_VALUE}", suffix, re.I)
+            if alternative:
+                results.add(float(alternative[1].replace(",", "")))
+        if kind != "refund":
+            for amount in re.findall(rf"{FINAL_AMOUNT_VALUE}\s+in total(?=\s*[.,!)]|\s*$)", statement, re.I):
+                results.add(float(amount.replace(",", "")))
+    return results
 
 def shown_calculation(answer, calc):
     """Return a visible calculation only when its expression and result match the calculator record."""
@@ -431,9 +491,13 @@ def claim_basis(question, claim, ids, records, calc):
     is_calculation_step = states_calculation_result = False
     if calc and calc.get("status") == "ok":
         is_calculation_step = claim == f"The calculation {calc['expression']} gives Rs {calc['value']}."
-        final_label = r"\b(?:total|combined|refund\w*|final (?:fee|charge|amount)|amount (?:payable|due)|result)\b"
-        states_calculation_result = bool(re.search(final_label, claim, re.I) or (
-            not calc.get("late_payment") and "late fee" in amount_topics(claim) and "late fee" in amount_topics(question)))
+        if calc.get("late_payment") or calc.get("withdrawal_refund"):
+            kind = "refund" if calc.get("withdrawal_refund") else "payment"
+            states_calculation_result = stated_final_amounts(claim, kind) == {float(calc["value"])}
+        else:
+            final_label = r"\b(?:total|combined|refund\w*|final (?:fee|charge|amount)|amount (?:payable|due)|result)\b"
+            states_calculation_result = bool(re.search(final_label, claim, re.I) or (
+                "late fee" in amount_topics(claim) and "late fee" in amount_topics(question)))
     for (value, unit), display in facts.items():
         fact = (value, unit)
         if fact in given and fact in repeated:
