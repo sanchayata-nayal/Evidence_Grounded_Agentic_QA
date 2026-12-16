@@ -57,6 +57,11 @@ for system, g in P.groupby("system"):
         shown = tabs.loc[system, k]; need((str(shown) == str(v)) or (isinstance(v, float) and abs(float(shown) - v) < 0.051), f"{system}: {k} table {shown} != recomputed {v}")
     need((g[g.support_status == "no_material_claims"].assessed == 0).all(), f"{system}: no-material-claims record has verdicts")
     need((g.supported <= g.assessed).all(), f"{system}: supported > assessed")
+    if "execution_status" in g:
+        allowed = {"ok", "service_error", "malformed_json", "schema_error"}
+        need(g.execution_status.isin(allowed).all(), f"{system}: unknown execution status")
+        failed = g[g.execution_status != "ok"]
+        need(not (failed.correct | failed.action_match).any(), f"{system}: execution failure received evaluation credit")
     if "tool_log" in g:
         need(all(len(json.loads(r.tool_log)) == r.tool_calls for r in g.itertuples()), f"{system}: invocation log does not match tool count")
         need((g[["cache_hits", "cache_resumed", "cache_replayed"]].sum(axis=1) <= g.llm_calls).all(),

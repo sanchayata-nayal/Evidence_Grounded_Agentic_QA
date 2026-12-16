@@ -20,7 +20,10 @@ The default backend uses a matching local Ollama model if available and otherwis
 ```text
 python tests/run_regressions.py
 python tests/dry_run_notebook.py
+python tests/dry_run_notebook.py --service-outage
 ```
 
 These tests use deterministic fixtures to check the code and evaluation workflow. The authored notebook cells live in `nb_src/`. `python build_nb.py` creates an unexecuted notebook for inspection.
+
+The automatic rubric checks the same 20 questions across systems. The run records distinguish a supported abstention from service errors, malformed JSON and invalid response fields. The review sheet includes the automatic verdict, reasons and execution status so reviewers can verify each answer against its evidence.
 

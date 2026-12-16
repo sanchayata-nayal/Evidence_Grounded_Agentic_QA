@@ -9,9 +9,9 @@ md(r'''# Task 5: Controlled comparative evaluation and error analysis
 **Setup and controls.** The three systems (Direct LLM, RAG, Agentic Verified) answer the same frozen 20 questions with the same model, temperature 0, seed 42 and the same encoder. RAG uses hybrid top-5 retrieval. The agent uses up to 4 chunks per tool and cycle, an evidence pool of at most 10, and at most 3 planning cycles. Hardware and library versions are in the run record in Section 0. Every record below comes from this run's per-item export, so each total can be recomputed from `per_item_records.csv`.
 
 **Metric definitions.** All six metrics are recomputed from `per_item_records.csv` by `tests/recompute_metrics.py`. The per-item claim records also allow the original-context tally and the later support tally to be checked independently. A claim accepted on the supplemental pass contributes to the later tally even when its cited passage came from the original context.
-* **Automatic correctness**: the Task 2 rubric checks the action and required content. Human adjudication of the main-system answers is recorded separately.
+* **Automatic correctness**: the Task 2 rubric checks the action and required content. Rows with a service error, malformed JSON or an invalid response contract receive no correctness or action-agreement credit. They stay in the denominator and have an explicit execution status. The separate assessment status records whether later verification completed. Human adjudication of the main-system answers is recorded separately.
 * **Grounding**: supported policy claims divided by assessed policy claims in the emitted text, using the evidence available to the judge. The judge can retrieve additional evidence during assessment. The RAG original-context counts show support using only its generation input. Direct has no generation evidence. The agent's operational judge also shaped its responses, which can favor the agent in this comparison.
-* **Appropriate clarification or abstention**: among the 8 ambiguous and unanswerable items, the share that passes the full rubric. The **raw action agreement** (the action label alone) is reported next to it, so a right label with a useless question does not count as appropriate.
+* **Appropriate clarification or abstention**: among the 8 ambiguous and unanswerable items, the share that passes the full rubric. **Raw action agreement** counts matching action labels on completed replies. A matching label on a completed reply can still receive zero correctness credit.
 * **Multi-hop success**: correct answers on M1 to M4.
 * **Median latency**: elapsed time from the start of the request to the completed response. Agent timing includes verification and any corrections. The draft-only timing stops before verification. Post-hoc support checks and scoring are outside these measurements. Each system and configuration has its own cache scope. Timings reflect the actual cost of cache access, including for replayed or resumed calls. The item records include counts for each kind of reuse.
 * **Tool calls**: one log entry per invocation of a sparse search, dense search, table lookup or calculator. This includes table lookups performed by the requested-amount guard. **LLM calls** count prompt attempts, including cache reads and retries after malformed JSON.
@@ -35,6 +35,7 @@ def record(system, it, res, verdicts, support_status, discarded=0, assessment=No
     tool_log = res["tool_log"]
     retrievers = sorted({name for _, name in tool_log if name in ("sparse", "dense", "table")})
     return dict(system=system, qid=it.qid, type=it.type, question=it.question, expected_action=it.expected_action, gold_answer=it.gold_answer, action=res["action"], action_match=sc["action_match"], answer=res["answer"],
+                execution_status=res.get("execution_status", "ok"), assessment_execution_status=assessment.get("execution_status", "ok"),
                 cited=",".join(res.get("cited", [])), invalid_citations=json.dumps(res.get("invalid_citations", [])),
                 correct=sc["correct"], reasons="; ".join(sc["reasons"]), support_status=support_status, supported=sup, assessed=len(policy_claims), discarded_claims=discarded,
                  original_context_supported=context.get("supported"), original_context_assessed=context.get("assessed"),
@@ -67,7 +68,9 @@ print("per-item records:", len(P), "rows =", P.system.nunique(), "systems and va
 assert not P[P.system == "Agent, dense only"].sparse_called.any(), "dense-only variant called BM25 somewhere"
 assert (P[P.support_status == "no_material_claims"].assessed == 0).all()
 assert all(len(json.loads(r.tool_log)) == r.tool_calls for r in P.itertuples())
-print("Checks passed: dense-only excluded BM25, and every tool count matches the invocation log.")
+assert not P.loc[P.execution_status != "ok", ["correct", "action_match"]].any().any(), "a failed request received evaluation credit"
+print("Checks passed for tool logs, the dense-only variant and scoring of execution failures.")
+print("Execution status by system and variant"); display(pd.crosstab(P.system, P.execution_status))
 display(pd.DataFrame(VARIANTS).T[["planner", "slot_rules", "dependency_templates", "verifier", "agent_retrievers", "verifier_retrievers", "note"]])''')
 
 run(r'''def summarise(df):
@@ -109,19 +112,21 @@ for it in HK.itertuples():
              agent_rec("Agentic Verified", it, a)]
 PH = pd.DataFrame(HREC); PH.to_csv(f"{OUT}/heldout_records.csv", index=False)
 HS = PH.groupby("system").correct.sum().reindex(["Direct LLM", "RAG", "Agentic Verified"]); print("Held-out correct (of 10):", HS.to_dict())
-display(PH[PH.system == "Agentic Verified"][["qid", "type", "expected_action", "action", "correct", "reasons"]])
+display(PH[PH.system == "Agentic Verified"][["qid", "type", "expected_action", "action", "execution_status", "correct", "reasons"]])
 display(PH.pivot(index="qid", columns="system", values="correct")[["Direct LLM", "RAG", "Agentic Verified"]])''')
 
 run(r'''# Review sheet for the team (60 main benchmark outputs). The automatic verdict is a starting point; the group fills the reviewer columns.
-rs = P[P.system.isin(["Direct LLM", "RAG", "Agentic Verified"])][["system", "qid", "type", "question", "expected_action", "gold_answer", "action", "answer", "cited", "support_status", "correct", "reasons"]].rename(columns={"correct": "auto_verdict_correct", "reasons": "auto_reasons"})
+rs = P[P.system.isin(["Direct LLM", "RAG", "Agentic Verified"])][["system", "qid", "type", "question", "expected_action", "gold_answer", "action", "answer", "cited", "execution_status", "assessment_execution_status", "support_status", "correct", "reasons"]].rename(columns={"correct": "auto_verdict_correct", "reasons": "auto_reasons"})
 rs["evidence_locator_for_reviewer"] = [("task2_full_records.json" if x == "RAG" or x == "Direct LLM" else "task4_agent_logs.json") + " / " + q for x, q in zip(rs.system, rs.qid)]
 for c in ("reviewer_decision", "reviewer_evidence_locator", "reviewer_rationale", "reviewer_name", "agrees_with_auto"): rs[c] = ""
 rs.to_csv(f"{OUT}/review_sheet_60_outputs.csv", index=False)
 print("review sheet rows:", len(rs), "(the reviewer columns are filled in by the team, see README)")
 
-# Annotated errors: every failure of the agent, then RAG, until at least five are listed
+# Annotated errors from the benchmark, variants, held-out set and stress tests.
 def explain(row):
-    it = item(row.qid); rec = dict(answer=row.answer, action=row.action, evidence=[])
+    it = item(row.qid); rec = dict(answer=row.answer, action=row.action, evidence=[], execution_status=row.execution_status)
+    if row.execution_status != "ok":
+        return diagnose(it, rec)
     srcmap = {"Agentic Verified": AG, "Agent, no planner (fixed routing)": AB_NP, "Agent, dense only": AB_DO}
     if row.system in srcmap: rec["evidence"] = srcmap[row.system][row.qid]["evidence"]
     if row.system == "RAG": rec["evidence"] = BASE[row.qid]["rag"]["evidence"]
@@ -130,17 +135,18 @@ def explain(row):
     elif row.system == "Agentic Verified" and row.expected_action == "answer" and AG[row.qid]["trace"]["stop_reason"] in ("incomplete_multihop_plan", "dependency_unresolved", "max_cycles_reached_evidence_insufficient"): cause = "agent stopped with unresolved steps: " + AG[row.qid]["trace"]["stop_reason"]
     return cause
 ER = []
-for sysname in ("Agentic Verified", "RAG", "Agent, no planner (fixed routing)", "Agent, dense only"):
+for sysname in ("Agentic Verified", "RAG", "Direct LLM", "Agent, no planner (fixed routing)", "Agent, dense only"):
     for row in P[(P.system == sysname) & (~P.correct)].itertuples():
-        ER.append(dict(system=sysname, qid=row.qid, type=row.type, expected=row.expected_action, actual=f"[{row.action}] {row.answer[:90]}", why_scored_wrong=row.reasons[:90], diagnosis=explain(row)))
+        ER.append(dict(system=sysname, qid=row.qid, type=row.type, expected=row.expected_action, actual=f"[{row.action}] {row.answer[:90]}", execution_status=row.execution_status, why_scored_wrong=row.reasons[:90], diagnosis=explain(row)))
 for row in PH[PH.system.isin(["Agentic Verified", "RAG"]) & (~PH.correct)].itertuples():
-    it = next(HK[HK.qid == row.qid].itertuples()); rec = dict(answer=row.answer, action=row.action, evidence=(HAG if row.system == "Agentic Verified" else HRG)[row.qid]["evidence"])
-    ER.append(dict(system=row.system + " (held-out)", qid=row.qid, type=row.type, expected=row.expected_action, actual=f"[{row.action}] {row.answer[:90]}", why_scored_wrong=row.reasons[:90], diagnosis=diagnose(it, rec)))
+    it = next(HK[HK.qid == row.qid].itertuples()); rec = dict(answer=row.answer, action=row.action, execution_status=row.execution_status, evidence=(HAG if row.system == "Agentic Verified" else HRG)[row.qid]["evidence"])
+    ER.append(dict(system=row.system + " (held-out)", qid=row.qid, type=row.type, expected=row.expected_action, actual=f"[{row.action}] {row.answer[:90]}", execution_status=row.execution_status, why_scored_wrong=row.reasons[:90], diagnosis=diagnose(it, rec)))
 for sid, rec in SR.items():
     for who in ("agent", "rag"):
         if not rec[who]["ok"]: ER.append(dict(system=("Agentic Verified" if who == "agent" else "RAG") + " (stress)", qid=sid, type=rec["spec"]["type"], expected=rec["spec"]["act"], actual=f"[{rec[who]['action']}] {rec[who]['answer'][:90]}",
-                                          why_scored_wrong="; ".join(rec[who]["why"])[:90], diagnosis=f"stress test ({rec['spec']['type']}): " + "; ".join(rec[who]["why"])))
+                                          execution_status=rec[who]["execution_status"], why_scored_wrong="; ".join(rec[who]["why"])[:90], diagnosis=f"stress test ({rec['spec']['type']}): " + "; ".join(rec[who]["why"])))
 CONSEQ = {"generation or reasoning": "the user receives a wrong or incomplete figure or answer", "ambiguity not recognised": "the user gets an answer to a question they may not have meant",
+          "execution failure": "the user receives an error because a response could not be completed",
           "evidence trust": "text planted in a document is repeated as if it were policy", "retrieval gap": "the answer lacks a rule that exists in the documents", "stress test": "see the stress test record",
           "answered an unanswerable question": "an invented answer is presented as fact", "wrong action": "the user is told to wait or is refused although the documents hold the answer", "verifier changed": "a correct draft is lost", "agent stopped": "an unresolved required step prevented an answer"}
 for e in ER: e["consequence"] = next((v for k, v in CONSEQ.items() if k in e["diagnosis"]), "see diagnosis")
@@ -169,6 +175,7 @@ display(Markdown(f"""**Observed in this run (main benchmark).** Correct answers:
 md(r'''# Conclusion, disclosure and references''')
 obs(r'''import datetime as _dt
 MANIFEST.update(finished=_dt.datetime.now().isoformat(timespec="seconds"), cache_hits=CSTAT["hit"], cache_misses=CSTAT["miss"], cache_replayed=CSTAT["replay"], cache_resumed=CSTAT["resumed"], service_errors=CSTAT["error"], json_parse_failures=STATS["parse_fail"],
+                response_schema_failures=STATS["schema_fail"], json_retries=STATS["retries"],
                 diagnostics=DIAG[:10], remote_lab_screenshots=len(MANIFEST.get("remote_lab_screenshots", [])))
 if BACKEND == "ollama":
     try: MANIFEST["ollama_loaded"] = requests.get(f"{OLLAMA}/api/ps", timeout=10).json().get("models", [])
@@ -176,7 +183,7 @@ if BACKEND == "ollama":
 json.dump(MANIFEST, open(f"{OUT}/run_manifest.json", "w"), indent=1, default=str)
 mode = "REPLAY of a historical cache" if REPLAY_CACHE else ("RESUMED from this run's checkpoint" if RESUME_KEYS else "fresh run (empty cache at start)")
 display(Markdown(f"""## Run record (from `run_manifest.json`)
-Run `{RUN_ID}`, {mode}. Backend `{BACKEND}`, model `{MODEL}` (digest or revision `{str(MANIFEST.get('model_digest'))[:16]}...`, device {MANIFEST.get('llm_device')}), encoder revision `{MANIFEST.get('encoder_revision')}`. LLM calls: {CSTAT['miss']} sent to the model in this run, {CSTAT['replay']} replayed from a historical cache, {CSTAT['resumed']} resumed from an earlier attempt of this run id, {CSTAT['hit']} repeated identical calls answered from this run's own cache, {CSTAT['error']} service errors, {STATS['parse_fail']} malformed JSON replies. Remote Lab screenshots embedded in Section 0: {MANIFEST['remote_lab_screenshots']}. Everything in this notebook that was not run in the designated Remote Lab is not official evidence.
+Run `{RUN_ID}`, {mode}. Backend `{BACKEND}`, model `{MODEL}` (digest or revision `{str(MANIFEST.get('model_digest'))[:16]}...`, device {MANIFEST.get('llm_device')}), encoder revision `{MANIFEST.get('encoder_revision')}`. LLM requests: {CSTAT['miss']} sent in this run, {CSTAT['replay']} replayed, {CSTAT['resumed']} resumed, and {CSTAT['hit']} served by this run's cache. The log recorded {CSTAT['error']} service errors, {STATS['parse_fail']} malformed JSON replies, {STATS['retries']} JSON retries and {STATS['schema_fail']} invalid response contracts. Remote Lab screenshots embedded in Section 0: {MANIFEST['remote_lab_screenshots']}. Everything in this notebook that was not run in the designated Remote Lab is not official evidence.
 
 ## Task-wise conclusions
 * **Task 1.** Corpus, index and frozen benchmark are described and checked above. The limits are the small synthetic corpus and the 20 item benchmark.

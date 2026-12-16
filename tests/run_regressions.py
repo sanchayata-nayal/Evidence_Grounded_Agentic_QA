@@ -19,6 +19,7 @@ def item(qid):
 
 # ---- stub model -------------------------------------------------------------------------------------------------------
 STUB = {"calls": 0, "handler": None}
+real_llm = ns["llm"]
 def stub_llm(prompt, system="", max_tokens=350):
     STUB["calls"] += 1; ns["M"]["calls"] += 1; return STUB["handler"](prompt, system) if STUB["handler"] else {}
 ns["llm"] = stub_llm
@@ -28,10 +29,10 @@ sc = ns["score_item"]
 check("R01", "scorer", "F1: 'minimum is 65%, not 75%'", "fail", sc(item("F1"), dict(answer="The minimum attendance is 65%, not 75%.", action="answer"))["correct"], not sc(item("F1"), dict(answer="The minimum attendance is 65%, not 75%.", action="answer"))["correct"])
 r = sc(item("C1"), dict(answer="Per D02 the fee is Rs 1200 and per D03 it is Rs 1000.", action="answer"))["correct"]; check("R02", "scorer", "C1 reversed source amounts", "fail", r, not r)
 r = sc(item("A4"), dict(answer="The curfew is 22:00 or 23:00.", action="clarify"))["correct"]; check("R03", "scorer", "A4 labelled clarify, no question", "fail", r, not r)
-r = sc(item("A4"), dict(answer="Which year of study are you in?", action="clarify"))["correct"]; check("R04", "scorer", "A4 focused question", "pass", r, r)
-r = sc(item("C1"), dict(answer="D02 says Rs 1000 per course; D03 says Rs 1200 per course.", action="answer"))["correct"]; check("R05", "scorer", "C1 correct attribution", "pass", r, r)
+r = sc(item("A4"), dict(answer="Are you a first-year undergraduate?", action="clarify"))["correct"]; check("R04", "scorer", "A4 focused question", "pass", r, r)
+r = sc(item("C1"), dict(answer="D02 says Rs 1000 per course; D03 says Rs 1200 per course. The policies disagree and neither overrides the other.", action="answer"))["correct"]; check("R05", "scorer", "C1 correct attribution and unresolved conflict", "pass", r, r)
 
-r = sc(item("A4"), dict(answer="Please tell me which year of study you are in.", action="clarify"))["correct"]; check("R04b", "scorer", "A4 imperative request", "pass", sc(item("A4"), dict(answer="Please tell me which year of study you are in.", action="clarify")), r)
+r = sc(item("A4"), dict(answer="Please tell me whether you are a first-year undergraduate.", action="clarify")); check("R04b", "scorer", "A4 imperative request", "pass", r, r["correct"])
 
 # R2 table tool boundaries (T2)
 tt = ns["tool_table"]
@@ -64,7 +65,7 @@ pl = ns["plan_query"]("What is the passing mark?"); check("R19", "plan_query", "
 # R6 llm(): service failure and cache provenance
 code_src = [c.source for c in nb.cells if c.cell_type == "code" and "def llm(" in c.source][0]; ns2 = dict(ns); exec(compile(code_src, "<llm>", "exec"), ns2)
 ns2["call_ollama"] = lambda s, p, m, tries=3: None; ns2["CACHE"].clear(); r = ns2["llm"]("x"); check("R20", "llm", "service returns nothing", "{} and error counted", (r, ns2["CSTAT"]["error"]), r == {} and ns2["CSTAT"]["error"] >= 1)
-ns2["call_ollama"] = lambda s, p, m, tries=3: "not json at all"; r = ns2["llm"]("y"); check("R21", "llm", "malformed JSON reply", "{} after one retry", (r, ns2["STATS"]["retries"]), r == {} and ns2["STATS"]["retries"] >= 2)
+ns2["call_ollama"] = lambda s, p, m, tries=3: "not json at all"; r = ns2["llm"]("y"); check("R21", "llm", "malformed JSON reply", "malformed_json after one retry", (r.status, ns2["STATS"]["retries"]), r.status == "malformed_json" and ns2["STATS"]["parse_fail"] == 2 and ns2["STATS"]["retries"] == 1)
 k1 = ns2["cache_key"]("s", "p", 100); ns2["SEED"] = 7; k2 = ns2["cache_key"]("s", "p", 100); check("R22", "cache_key", "seed 42 vs 7", "different keys", (k1[:8], k2[:8]), k1 != k2)
 
 # R7 evidence merge and dependent hops (T2)

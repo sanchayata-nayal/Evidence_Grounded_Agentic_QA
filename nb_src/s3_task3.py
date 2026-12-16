@@ -198,10 +198,16 @@ PLAN_SYS = ("You are the planner of a question answering agent for NIT universit
  "unanswerable = clearly not about NIT academic rules, fees, hostel or library (general knowledge, people, placements). factual = one rule lookup (one sub-question). "
  "'table' gives programme fee and credit numbers; 'sparse' is best for exact terms and numbers; 'dense' for paraphrased wording.")
 def plan_query(q):
-    p = llm(f"QUERY: {q}", PLAN_SYS, 250); src = "planner"
-    if not p: src = "planner_failed_default_plan"
-    qt = p.get("qtype") if p.get("qtype") in ("factual", "multihop", "ambiguous", "unanswerable") else "factual"
-    return dict(qtype=qt, tools=[t for t in as_list(p.get("tools")) if t in TOOLS], subquestions=as_list(p.get("subquestions"))[:3] or [q], clarification=as_str(p.get("clarification")), source=src)
+    p = llm(f"QUERY: {q}", PLAN_SYS, 250)
+    types = ("factual", "multihop", "ambiguous", "unanswerable")
+    status = model_status(p, "planner", lambda reply: reply.get("qtype") in types
+                          and isinstance(reply.get("tools"), list) and isinstance(reply.get("subquestions"), list))
+    if status != "ok":
+        return dict(qtype="factual", tools=[], subquestions=[q], clarification="",
+                    source="planner_failed_default_plan", execution_status=status)
+    return dict(qtype=p["qtype"], tools=[t for t in as_list(p.get("tools")) if t in TOOLS],
+                subquestions=as_list(p.get("subquestions"))[:3] or [q], clarification=as_str(p.get("clarification")),
+                source="planner", execution_status=status)
 
 STEP_SYS = SYS + " Answer only the sub-question."
 POLICY_PASSAGES = {
@@ -296,6 +302,14 @@ def step_read(subq, evid, prior, lookup_ids=None, user_question=None, requiremen
             "When found is true, give a nonempty finding supported by the named evidence IDs. Copy enough of the specific evidence wording or value to identify the finding. "
             "Set needs_clarification to true only if the current evidence shows that the step depends on a specific user detail absent from the original request. In that case set found to false, ask one focused question, and cite the current evidence that shows why the detail is needed. Ask when a student did something if that changes the result. Retrieve the policy deadline or amount from evidence. "
             "If the evidence itself is missing, leave needs_clarification false. Do not ask about an older rule a newer document supersedes.", STEP_SYS, 300)
+    status = model_status(r, "evidence reader", lambda reply: type(reply.get("found")) is bool
+                          and (not reply["found"] or (has_reply_text(reply.get("sub_answer"))
+                               and isinstance(reply.get("evidence_ids"), list)))
+                          and (not as_bool(reply.get("needs_clarification"))
+                               or (has_reply_text(reply.get("clarification")) and isinstance(reply.get("evidence_ids"), list))))
+    if status != "ok":
+        return dict(sub_answer="", finding="", found=False, evidence_ids=[], clarification_evidence_ids=[],
+                    missing="A usable response from the evidence reader.", needs_clar=False, clar="", execution_status=status)
     answer = r["sub_answer"].strip() if isinstance(r.get("sub_answer"), str) else ""
     cited_ids = set(as_list(r.get("evidence_ids"))).intersection(records)
     missing = as_str(r.get("missing")).strip()
@@ -330,7 +344,8 @@ def step_read(subq, evid, prior, lookup_ids=None, user_question=None, requiremen
     found = as_bool(r.get("found")) and bool(answer) and bool(grounded)
     return dict(sub_answer=answer, finding=finding if found else "", found=found, evidence_ids=grounded,
                 clarification_evidence_ids=sorted(cited_ids), missing=missing,
-                needs_clar=as_bool(r.get("needs_clarification")), clar=as_str(r.get("clarification")).strip())
+                needs_clar=as_bool(r.get("needs_clarification")), clar=as_str(r.get("clarification")).strip(),
+                execution_status=status)
 
 
 FIRST_YEAR = r"(?:first|1st)[- ]year"
@@ -791,8 +806,10 @@ def generate(q, evid, prior=(), feedback="", strict=False, calc=False):
     extra = ("EARLIER FINDINGS: " + " | ".join(prior) + "\n" if prior else "") + feedback
     sysm = SYS + (" Be strict: include only statements that are directly stated in the evidence (or simple arithmetic on it); otherwise abstain." if strict else "")
     r = llm(build_prompt(q, evid, extra, FMT_CALC if calc else None), sysm, 400)
-    act = r.get("action") if r.get("action") in ACTIONS else ("abstain" if not r else "answer")
-    ans = as_str(r.get("answer"))
+    reply = answer_payload(r)
+    if reply["execution_status"] != "ok":
+        return dict(reply, cited=[], calc=None)
+    act, ans = reply["action"], reply["answer"]
     # Clarification is decided before synthesis by the planner or the unresolved hop.
     if act == "clarify" or (asks_for_detail(ans) and is_fact_free_reply(ans) and len(reply_units(ans)) == 1):
         return dict(answer=NO_HOP_ANSWER, action="abstain", cited=[], calc=None, rejected_clarification=ans)
@@ -801,7 +818,7 @@ def generate(q, evid, prior=(), feedback="", strict=False, calc=False):
         crec = call_tool("calculator", run_calculation, expr, q, evid)
         if crec["status"] == "ok" and crec["value"] in rs_amounts(ans) and not shown_calculation(ans, crec):
             ans += f" [Calculated: {expr} = {crec['value']}]"
-    return dict(answer=ans, cited=as_list(r.get("cited_ids")), action=act, calc=crec)
+    return dict(answer=ans, cited=as_list(r.get("cited_ids")), action=act, calc=crec, execution_status="ok")
 ''')
 
 lib(r'''def agent_core(q, planner=True, tools=("sparse", "dense", "table"), max_cycles=3):
@@ -910,7 +927,8 @@ lib(r'''def agent_core(q, planner=True, tools=("sparse", "dense", "table"), max_
             step["missing"] = "A nonempty finding supported by evidence from this hop."
         trace["cycles"].append(dict(cycle=cyc, hop=h["hop"], required=h["required"], depends_on=h["depends_on"], attempt=h["attempts"], subquestion=h["subquestion"], requirement=h["requirement"], retrieval_query=rq, tools=used,
                                     evidence_sent_to_reader=[ekey(c).rstrip("|") for c in read_ev], sub_answer=step["sub_answer"], found=h["found"], missing=step["missing"],
-                                    finding=h["finding"], finding_evidence_ids=h["evidence_ids"], required_lookup_ids=lookup_ids))
+                                    finding=h["finding"], finding_evidence_ids=h["evidence_ids"], required_lookup_ids=lookup_ids,
+                                    execution_status=step["execution_status"]))
         if step["needs_clar"]:
             cited_current = [c for c in per_hop[i] if ekey(c).rstrip("|") in step["clarification_evidence_ids"]]
             valid_request = not h["found"] and matches_clarification(detail, step["clar"])
@@ -930,6 +948,9 @@ lib(r'''def agent_core(q, planner=True, tools=("sparse", "dense", "table"), max_
     if not complete:
         trace.update(stop_reason="dependency_unresolved" if len(hops) > 1 else "max_cycles_reached_evidence_insufficient",
                      unresolved_hop=hops[i]["hop"])
+        if step["execution_status"] != "ok":
+            trace.update(stop_reason="reader_execution_failure", execution_status=step["execution_status"])
+            return dict(failed_answer(step["execution_status"]), cited=[], evidence=candidates, trace=trace, calc=None)
         return dict(answer=NO_HOP_ANSWER, action="abstain", cited=[], evidence=candidates, trace=trace, calc=None)
     if len(accepted) > 10:
         trace["stop_reason"] = "synthesis_evidence_limit"
@@ -940,6 +961,8 @@ lib(r'''def agent_core(q, planner=True, tools=("sparse", "dense", "table"), max_
     trace.update(stop_reason="plan_complete", generator_evidence=[ekey(c).rstrip("|") for c in final_ev],
                  generator_findings=findings)
     g = generate(q, final_ev, findings, calc=True)
+    if g.get("execution_status", "ok") != "ok":
+        trace.update(stop_reason="synthesis_execution_failure", execution_status=g["execution_status"])
     if "rejected_clarification" in g:
         trace.update(stop_reason="clarification_rejected_at_synthesis", rejected_synthesis_question=g.pop("rejected_clarification"))
     g.update(evidence=final_ev, trace=trace); return g
@@ -979,7 +1002,7 @@ for tag, qq in [("X1", "What is the tuition fee for B.Tech Civil?"), ("X2", "Wha
 json.dump({k: v["trace"] for k, v in DEMO.items()}, open(f"{OUT}/task3_traces.json", "w"), indent=1, default=str)''')
 
 obs(r'''stops = pd.Series([v["trace"]["stop_reason"] for v in DEMO.values()]).value_counts().to_dict()
-ok_demo = {q: is_correct(item(q), dict(answer=DEMO[q]["answer"], action=DEMO[q]["action"])) for q in DEMO if q in set(BK.qid) | set(HK.qid)}
+ok_demo = {q: is_correct(item(q), result) for q, result in DEMO.items() if q in set(BK.qid) | set(HK.qid)}
 good = [q for q, v in ok_demo.items() if v]; bad = [q for q, v in ok_demo.items() if not v]
 multi = {q: [c["found"] for c in DEMO[q]["trace"]["cycles"]] for q in ("M1", "M2", "M3", "M4", "H3") if q in DEMO}
 nh = {q: len(DEMO[q]["trace"].get("hops", [])) for q in DEMO}

@@ -79,13 +79,28 @@ def as_bool(x):
     return bool(x) if isinstance(x, (bool, int)) else False
 def as_str(x): return x if isinstance(x, str) else ("" if x is None else str(x))
 def as_list(x, typ=str): return [v for v in x if isinstance(v, typ)] if isinstance(x, list) else []
-def parse_json(txt):
-    m = re.search(r"\{.*\}", txt or "", re.S)
-    obj = json.loads(m.group(0)) if m else None
-    if not isinstance(obj, dict): raise ValueError("no JSON object")
-    return obj
+class ModelFailure(dict):
+    """An unsuccessful request with an empty payload and an out-of-band failure status."""
 
-CACHE, CSTAT, DIAG, STATS = {}, dict(hit=0, miss=0, error=0, replay=0, resumed=0), [], dict(parse_fail=0, retries=0)
+    def __init__(self, status):
+        super().__init__()
+        self.status = status
+
+def parse_json(txt):
+    fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", txt.strip(), re.I | re.S)
+    return json.loads(fenced[1] if fenced else txt)
+
+CACHE, CSTAT, DIAG, STATS = {}, dict(hit=0, miss=0, error=0, replay=0, resumed=0), [], dict(parse_fail=0, schema_fail=0, retries=0)
+
+def model_status(payload, contract, valid):
+    if isinstance(payload, ModelFailure):
+        return payload.status
+    if not isinstance(payload, dict) or not valid(payload):
+        STATS["schema_fail"] += 1
+        DIAG.append(f"{STAGE['name']}: invalid {contract} response contract")
+        return "schema_error"
+    return "ok"
+
 REPLAY_KEYS, RESUME_KEYS = set(), set()
 CACHE_F = f"{OUT}/llm_cache.json"
 M = {}
@@ -143,7 +158,9 @@ def call_ollama(system, prompt, max_tokens, tries=3):
             "options": {"temperature": TEMPERATURE, "seed": SEED, "num_predict": max_tokens}}
     for t in range(tries):
         try:
-            r = requests.post(f"{OLLAMA}/api/generate", json=body, timeout=900); j = r.json()
+            r = requests.post(f"{OLLAMA}/api/generate", json=body, timeout=900)
+            r.raise_for_status()
+            j = r.json()
             if isinstance(j, dict) and isinstance(j.get("response"), str): return j["response"]
             DIAG.append(f"bad response shape (HTTP {r.status_code}): {str(j)[:120]}")
         except Exception as e: DIAG.append(f"call failed ({type(e).__name__}): {str(e)[:100]}")
@@ -151,7 +168,7 @@ def call_ollama(system, prompt, max_tokens, tries=3):
     return None
 
 def llm(prompt, system="", max_tokens=350):
-    """JSON-mode call. Returns a dict; returns {} (and logs a diagnostic) when the model or service gives nothing usable."""
+    """Decode the wire reply and preserve the terminal failure category."""
     for attempt in range(2):
         p = prompt if attempt == 0 else prompt + "\nReturn ONLY valid JSON."
         key = cache_key(system, p, max_tokens)
@@ -165,18 +182,28 @@ def llm(prompt, system="", max_tokens=350):
             CSTAT[kind] += 1
             M[kind] += 1
         else:
+            CSTAT["miss"] += 1
             t = time.perf_counter(); txt = (call_hf if BACKEND == "hf" else call_ollama)(system, p, max_tokens)
-            if txt is None: CSTAT["error"] += 1; return {}
+            if txt is None:
+                CSTAT["error"] += 1
+                return ModelFailure("service_error")
             CACHE[key] = {"text": txt, "latency": time.perf_counter() - t, "run_id": RUN_ID, "backend": BACKEND, "model": MODEL, "seed": SEED,
                           "scope": M["scope"], "request_preview": (system[:60] + " | " + p[:200])}
-            CSTAT["miss"] += 1
             temp_cache = CACHE_F + ".tmp"
             with open(temp_cache, "w", encoding="utf-8") as handle:
                 json.dump(CACHE, handle)
             os.replace(temp_cache, CACHE_F)
-        try: return parse_json(CACHE[key]["text"])
-        except Exception: STATS["parse_fail"] += 1; STATS["retries"] += 1
-    return {}
+        try:
+            payload = parse_json(CACHE[key]["text"])
+        except (ValueError, TypeError, AttributeError):
+            STATS["parse_fail"] += 1
+            DIAG.append(f"{STAGE['name']}: malformed model JSON")
+            if attempt == 0:
+                STATS["retries"] += 1
+            continue
+        status = model_status(payload, "JSON object", lambda obj: True)
+        return payload if status == "ok" else ModelFailure(status)
+    return ModelFailure("malformed_json")
 ''')
 
 run(r'''import importlib.metadata as _md

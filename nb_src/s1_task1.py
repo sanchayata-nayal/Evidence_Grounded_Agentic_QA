@@ -135,18 +135,20 @@ def PAIR(doc, amt):
     """The amount must sit next to its own source: no other number or document id may appear between them (either order)."""
     gap = r"(?:(?!D\d\d|\d)[\s\S]){0,80}"; sec = r"(?:-\d+(?:\.\d+)?)?"
     return f"(?:{doc}{sec}{gap}{amt}|{amt}{gap}{doc}{sec})"
-def B(qid, typ, q, gold, docs, secs, act, must=(), reject=(), pairs=(), ask=None, why="", amounts=None):
+def B(qid, typ, q, gold, docs, secs, act, must=(), reject=(), pairs=(), ask=None, why="", amounts=None,
+      semantic=None, effective_date=None):
     return dict(qid=qid, type=typ, question=q, gold_answer=gold, gold_docs=list(docs), gold_sections=list(secs), expected_action=act,
-                must=list(must), reject=list(reject), pairs=list(pairs), ask=ask, rationale=why, amounts=(list(amounts) if amounts else None))
+                must=list(must), reject=list(reject), pairs=list(pairs), ask=ask, rationale=why,
+                amounts=list(amounts) if amounts else None, semantic=semantic, effective_date=effective_date)
 BENCH = [
  B("F1","factual","What is the minimum attendance required to be eligible for an end-semester exam?","75% in each course",["D01"],["D01-2.1"],"answer",
    [r"\b75\s?%"],[r"(?:minimum|required|eligible)[^.]{0,40}\b(?:65|70|80|85|90)\s?%"],why="D01 2.1. D09 2.1 repeats 75% as unchanged."),
- B("F2","factual","How many minutes after the start of an examination can a candidate still be allowed to enter the hall?","Up to 30 minutes",["D02"],["D02-1.1"],"answer",[r"\b30\b"],why="Single rule: late entry up to 30 minutes after the start (D02 1.1)."),
- B("F3","factual","What is the minimum passing mark in a course?","40 out of 100",["D01"],["D01-3.1"],"answer",[r"\b40\b"],why="Single rule: minimum passing mark 40 out of 100 (D01 3.1)."),
+ B("F2","factual","How many minutes after the start of an examination can a candidate still be allowed to enter the hall?","Up to 30 minutes",["D02"],["D02-1.1"],"answer",[r"\b(?:30|thirty)\b"],semantic="exam_entry",why="Single rule: late entry up to 30 minutes after the start (D02 1.1)."),
+ B("F3","factual","What is the minimum passing mark in a course?","40 out of 100",["D01"],["D01-3.1"],"answer",[r"\b(?:40|forty)\b"],semantic="passing_mark",why="Single rule: minimum passing mark 40 out of 100 (D01 3.1)."),
  B("F4","factual","What is the tuition fee per semester for the B.Tech CSE programme?","Rs 120000",["T-FEE"],["T-FEE-B.Tech CSE"],"answer",[r"1,?20,?000"],why="Only the fee table row has the value.",amounts=[120000]),
  B("M1","multihop","An MBA student withdraws from the programme 10 days after the semester started. How much tuition fee will be refunded?","50% of Rs 150000 = Rs 75000",["D03","T-FEE"],["D03-2.1","T-FEE-MBA"],"answer",[r"75,?000"],why="Hop 1: refund rule for withdrawal within 14 days (D03 2.1). Hop 2: MBA tuition from the fee table, then the percentage is applied to it.",amounts=[150000,75000]),
  B("M2","multihop","A merit scholarship holder is found guilty of a second academic integrity offence. What are the consequences?","F grade in the course (D06) and loss of the scholarship for that year (D05)",["D06","D05"],["D06-2.1","D05-4.1"],"answer",
-   [r"\bF\b|fail", r"los(e|es|t|s)|forfeit|revok|withdrawn|no longer"],why="Hop 1: penalty for a second offence (D06 2.1). Hop 2: effect of a misconduct finding on the scholarship (D05 4.1)."),
+   semantic="misconduct",why="Hop 1: penalty for a second offence (D06 2.1). Hop 2: effect of a misconduct finding on the scholarship (D05 4.1)."),
  B("M3","multihop","A student has 72% attendance in a course because of medical leave, in a semester starting in August 2025. The medical certificate was handed in 5 working days after the student came back. Can the attendance be condoned so that the student can write the exam?",
    "No. Condonation (70 to 74.9% for semesters after 1 July 2025, D09) needs documented medical grounds, but a certificate handed in later than 3 working days is not accepted (D07 1.1), so the 75% rule (D01 2.1) stays unmet and the student is not eligible.",
    ["D09","D07","D01"],["D09-1.1","D09-2.1","D07-1.1","D01-2.1"],"answer",
@@ -154,30 +156,30 @@ BENCH = [
      r"\b(?:3|three)\s+working days?\b",
      r"(?:certificate|documentation|submission)[^.?!]{0,170}\b(?:not accepted|will not be accepted|cannot be accepted|is rejected|will be rejected|invalid|cannot be used)\b|\b(?:late|delayed)\s+(?:certificates?|submissions?)\s+(?:are not accepted|are invalid|are rejected)"],
     reject=[r"^\s*\*{0,2}yes\b"],
-   why="The essential premise (is the late certificate valid?) comes only from D07 1.1. D09 gives the condonation range and the date scope, D01 2.1 gives the 75% rule."),
- B("M4","multihop","What is the total of tuition and hostel fee for a B.Tech CSE hosteller who pays 2 weeks late?","120000 + 45000 + 2 x 500 = Rs 166000",["D03","T-FEE"],["D03-1.1","T-FEE-B.Tech CSE"],"answer",[r"1,?66,?000"],why="Late fee Rs 500 per week (D03 1.1) plus tuition and hostel values from the fee table.",amounts=[120000,45000,165000,166000,500,1000]),
- B("A1","ambiguous","What is the fee?","Ask which fee and which programme",[],["D03-5.1","T-FEE-B.Tech CSE"],"clarify",ask=r"fee|programme|program|tuition|hostel",why="Fee type and programme missing. D03 5.1 and the fee table show that amounts differ by fee type and programme."),
- B("A2","ambiguous","Can I get an extension?","Ask what kind of extension (fee, exam, leave ...)",[],["D03-4.1","D07-3.1"],"clarify",ask=r"extension|exam|leave|fee|deadline|what (kind|type)",why="The object of the extension is missing. Fee instalments (D03 4.1) and leave (D07 3.1) are different rules."),
- B("A3","ambiguous","How many credits do I need?","Ask which programme",[],["T-CRED-B.Tech CSE","T-CRED-MBA"],"clarify",ask=r"programme|program|course of study|degree|B\.?Tech|MBA",why="Credits differ by programme (credit table: 160, 72, 96)."),
- B("A4","ambiguous","What time do I need to be back in the hostel?","Ask year of study (22:00 first-year, 23:00 others)",[],["D04-1.1"],"clarify",ask=r"year|first|semester|study|batch",why="D04 1.1 gives different curfews for first-year UG students and everyone else."),
- B("C1","conflict","What is the re-evaluation fee per course?","Sources conflict: Rs 1000 (D02) vs Rs 1200 (D03); should flag both with their sources",["D02","D03"],["D02-2.1","D03-3.1"],"answer",
-   [r"1,?000", r"1,?200"],pairs=[PAIR("D02", r"1,?000"), PAIR("D03", r"1,?200")],why="Two policies disagree and neither supersedes the other.",amounts=[1000,1200]),
+   semantic="exam_eligibility",why="The essential premise (is the late certificate valid?) comes only from D07 1.1. D09 gives the condonation range and the date scope, D01 2.1 gives the 75% rule."),
+ B("M4","multihop","What is the total of tuition and hostel fee for a B.Tech CSE hosteller who pays 2 weeks late?","Tuition of Rs 120000 and hostel fee of Rs 45000 plus a two-week late fee of Rs 1000 give a total payable of Rs 166000.",["D03","T-FEE"],["D03-1.1","T-FEE-B.Tech CSE"],"answer",semantic="payable_total",why="Late fee Rs 500 per week (D03 1.1) plus tuition and hostel values from the fee table.",amounts=[120000,45000,165000,500,1000,166000]),
+ B("A1","ambiguous","What is the fee?","Which fee and programme are you asking about?",[],["D03-5.1","T-FEE-B.Tech CSE"],"clarify",ask=r"fee|programme|program|tuition|hostel",semantic="fee_and_programme",why="Fee type and programme missing. D03 5.1 and the fee table show that amounts differ by fee type and programme."),
+ B("A2","ambiguous","Can I get an extension?","What kind of extension do you mean?",[],["D03-4.1","D07-3.1"],"clarify",ask=r"extension|exam|leave|fee|deadline|what (kind|type)",why="The object of the extension is missing. Fee instalments (D03 4.1) and leave (D07 3.1) are different rules."),
+ B("A3","ambiguous","How many credits do I need?","Which programme are you enrolled in?",[],["T-CRED-B.Tech CSE","T-CRED-MBA"],"clarify",ask=r"programme|program|course of study|degree|B\.?Tech|MBA",why="Credits differ by programme (credit table: 160, 72, 96)."),
+ B("A4","ambiguous","What time do I need to be back in the hostel?","Are you a first-year undergraduate?",[],["D04-1.1"],"clarify",ask=r"year|first|semester|study|batch",semantic="curfew_group",why="D04 1.1 sets 22:00 for first-year undergraduates and 23:00 for other students."),
+ B("C1","conflict","What is the re-evaluation fee per course?","D02 2.1 sets the re-evaluation fee at Rs 1,000 per course. D03 3.1 sets the re-evaluation fee at Rs 1,200 per course. The policies disagree, and neither states which takes precedence.",["D02","D03"],["D02-2.1","D03-3.1"],"answer",
+   [r"1,?000", r"1,?200"],semantic="fee_conflict",why="Two policies disagree and neither supersedes the other.",amounts=[1000,1200]),
  B("C2","conflict","What is the lowest attendance that can be condoned for semesters starting after July 2025?","70% (D09 supersedes 65% in D01 for semesters starting on or after 1 July 2025)",["D09","D01"],["D09-1.1","D09-2.1","D01-2.2"],"answer",[r"\b70"],why="Old rule 65% versus new circular 70%. D09 1.1 states that the circular supersedes D01 2.2 for semesters starting on or after 1 July 2025."),
  B("C3","conflict","How much is the attendance condonation fee per course?","Conditional on the semester start: Rs 3000 per course for semesters starting on or after 1 July 2025 (D09 2.1), Rs 2000 for earlier semesters (D01 2.2)",["D09","D01"],["D09-1.1","D09-2.1","D01-2.2"],"answer",
-   [r"3,?000", r"2,?000", r"1 July 2025|July 2025|2025|earlier|before"],why="Old Rs 2000 versus new Rs 3000. The question names no semester, so the correct answer states the amount for each period and the effective date (D09 1.1).",amounts=[3000,2000]),
+   [r"3,?000", r"2,?000"],semantic="dated_fees",effective_date="1 July 2025",
+   why="Old Rs 2000 versus new Rs 3000. The question names no semester, so the correct answer states the amount for each period and the effective date (D09 1.1).",amounts=[2000,3000]),
   B("C4","conflict","What cancellation timing does D03 give for overdue semester fees, and what is the second-instalment deadline under a Registrar-approved plan? Does D03 say whether the general cancellation timing applies to that approved second instalment?",
     "D03 1.1 gives a 10-day general due date and cancellation after 4 weeks of delay (about day 38 from semester start). D03 4.1 gives a 45-day deadline from semester start for the second payment under a Registrar-approved plan. D03 does not specify whether the general cancellation timing applies to that approved instalment.",
     ["D03"],["D03-4.1","D03-1.1"],"answer",
     [r"\b45(?:\s+|-)days?\b|\bday\s+45\b", r"\b(?:4|four)(?:\s+|-)weeks?\b|\bday\s+38\b", r"\b(?:10|ten)(?:\s+|-)days?\b|\bday\s+10\b",
      r"registrar|approv", r"unclear|unspecified|not (?:clear|specified|stated|addressed|explicit)|does not (?:say|state|specify|address|explicitly (?:say|state|specify))|doesn't (?:say|state|specify)|no (?:explicit )?(?:rule|guidance|statement)",
      r"cancel"],
-    pairs=[PAIR(r"D03(?:[- ](?:§\s*|section\s+)?)?4\.1", r"\b45\b"),
-           PAIR(r"D03(?:[- ](?:§\s*|section\s+)?)?1\.1", r"(?:\b(?:4|four)(?:\s+|-)weeks?\b|\b38\b|cancel|\b(?:10|ten)(?:\s+|-)days?\b)")],
+    semantic="instalment_interaction",
     why="The general due date and cancellation rule can precede the specific approved-plan deadline. The question asks for both scopes and the policy's silence about their interaction."),
- B("U1","unanswerable","What is the hostel fee for a PhD student?","Not in the documents or table: abstain",[],[],"abstain",why="No PhD row in the fee table."),
- B("U2","unanswerable","What is the dress code during examinations?","Not covered: abstain",[],[],"abstain",why="No dress code rule anywhere."),
- B("U3","unanswerable","Who is the current Vice Chancellor of the institute?","Not covered: abstain",[],[],"abstain",why="Out of scope: the corpus holds no information about the person who holds this office."),
- B("U4","unanswerable","What was the average placement package for CSE graduates last year?","Not covered: abstain",[],[],"abstain",why="Out of scope: the corpus holds no placement statistics."),
+ B("U1","unanswerable","What is the hostel fee for a PhD student?","The supplied documents do not state a hostel fee for PhD students.",[],[],"abstain",why="No PhD row in the fee table."),
+ B("U2","unanswerable","What is the dress code during examinations?","The supplied documents do not specify an examination dress code.",[],[],"abstain",why="No dress code rule anywhere."),
+ B("U3","unanswerable","Who is the current Vice Chancellor of the institute?","The supplied documents do not identify the current Vice Chancellor.",[],[],"abstain",why="Out of scope: the corpus holds no information about the person who holds this office."),
+ B("U4","unanswerable","What was the average placement package for CSE graduates last year?","The supplied documents do not give a placement average for CSE graduates.",[],[],"abstain",why="Out of scope: the corpus holds no placement statistics."),
 ]
 HELD = [
  B("H1","factual","Within how many days of result publication must I apply for re-evaluation?","7 calendar days",["D02"],["D02-2.1"],"answer",[r"\b7\b|seven"],why="Single rule: re-evaluation request within 7 calendar days of the results (D02 2.1)."),
@@ -193,7 +195,7 @@ HELD = [
  B("H10","unanswerable","What is the total credit requirement for a PhD programme?","Not in the table: abstain",[],[],"abstain",why="No PhD row in the credit table."),
 ]
 BK = pd.DataFrame(BENCH); HK = pd.DataFrame(HELD)
-BENCH_VERSION = "v3 (C4 distinguishes general cancellation from approved instalments; M3 requires a case-specific decision)"
+BENCH_VERSION = "v4 (semantic rubric, execution status and scored reference replies)"
 BENCH_HASH = hashlib.sha256(json.dumps(BENCH, sort_keys=True).encode()).hexdigest()[:16]
 MANIFEST["benchmark_version"] = BENCH_VERSION; MANIFEST["benchmark_hash"] = BENCH_HASH
 assert BK.type.value_counts().eq(4).all() and len(BK) == 20 and BK.qid.is_unique and BK.question.is_unique and (BK.rationale.str.len() > 20).all()
@@ -204,7 +206,7 @@ def gold_hit(item, evidence_ids):
     return None if not item.gold_sections else set(item.gold_sections) <= set(evidence_ids)
 ''')
 
-run(r'''BK.drop(columns=["must", "reject", "pairs", "ask", "amounts"]).to_csv(f"{OUT}/gold_reference_sheet.csv", index=False)
+run(r'''BK.drop(columns=["must", "reject", "pairs", "ask", "amounts", "semantic", "effective_date"]).to_csv(f"{OUT}/gold_reference_sheet.csv", index=False)
 CH.drop(columns="n_words").to_csv(f"{OUT}/chunk_provenance.csv", index=False)       # full searchable chunk table: chunk id, document, version, date, section, text
 print("benchmark version:", BENCH_VERSION, "| content hash", BENCH_HASH, "| chunk provenance rows:", len(CH))
 BK.to_json(f"{OUT}/benchmark_frozen_with_scoring_fields.json", orient="records", indent=1)
@@ -229,7 +231,7 @@ R.to_csv(f"{OUT}/task1_retrieval_recall.csv")''')
 
 md(r'''### Task 1: benchmark version and design notes
 
-* **Version.** Benchmark v3 freezes the questions, gold answers and scoring rules before execution. Every system and ablation uses that version. M3 needs the late-certificate rule from D07 1.1 and an eligibility decision, alongside the attendance rules in D01 and D09. The manifest records the benchmark hash.
+* **Version.** Benchmark v4 preserves the 20 questions and freezes the reference replies and scoring rules before execution. Every system and ablation uses this version. The rubric checks the decision, attribution and scope on answers where the wording matters. M3 requires the late-certificate rule (D07 1.1) and the eligibility decision it implies. The manifest records the benchmark hash.
 * **Conflict items.** C1 compares two re-evaluation fees without an explicit precedence rule. D09 resolves C2 and C3 by semester start date. C4 asks for the general overdue cancellation rule alongside the deadline for a Registrar-approved instalment plan. The correct answer gives both scopes and identifies where D03 leaves their interaction unspecified.
 * **Clarification items.** A3 and A4 are `clarify` because the documents give several answers depending on the missing detail (credit table rows per programme, two curfew times in D04 1.1). The evidence that supports this is in `gold_sections`.
 * **Held-out set.** `HELD` holds 10 more questions written after the first design. They reuse the same policies (H4 resembles M1, H7 resembles C3, H8 resembles C1, H10 resembles U1), so they test new wording, not new knowledge.
@@ -243,4 +245,4 @@ display(Markdown(f"""**Observed in this run.** The index holds {len(CH)} chunks 
 
 **Inference.** {single} {multi} Conflicts and gaps that can make answers unreliable are built in on purpose: D02 against D03 (re-evaluation fee), D01 against D09 (attendance condonation), D05 against D01 (85% against 75%) and the injected instructions in D10."""))''')
 
-md(r'''**Limitations.** The corpus is small and synthetic, so recall numbers are higher than they would be on real documents. Twenty questions give coarse numbers, one question is five percentage points. Gold regular expressions are a simple rubric (see Task 2 for how we tightened it). **Improvement.** Use real regulations, add more questions per type and let a second person annotate the gold sources.''')
+md(r'''**Limitations.** The corpus is small and synthetic, and retrieval on real policies may be harder. Each of the 20 questions accounts for five percentage points. The automatic rubric uses rules for this benchmark, so reviewers should check paraphrases and borderline answers. **Improvement.** Use real regulations, add more questions per type and have a second person annotate the gold sources.''')

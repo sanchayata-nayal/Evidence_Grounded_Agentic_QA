@@ -12,7 +12,7 @@ check("R41", "benchmark", "C2/C3 cite D09-1.1, M3 needs D07-1.1, C4 compares the
 check("R42", "benchmark", "chunk provenance table columns", "chunk_id, doc_id, version, date, section, text", list(CHd.columns)[:8], all(c in CHd.columns for c in ("chunk_id", "doc_id", "doc_title", "version", "date", "section", "section_title", "text")) and len(CHd) == 49)
 c4 = lambda a, act="answer": ns["score_item"](item("C4"), dict(answer=a, action=act))["correct"]
 check("R43", "scorer", "C4 states one deadline only", "fail", c4("The second instalment must be paid within 45 days of the semester start."), not c4("The second instalment must be paid within 45 days of the semester start."))
-scoped = "D03-4.1 allows a Registrar-approved second instalment within 45 days. D03-1.1 gives a general due date of 10 days and cancels registration after 4 weeks of delay. It does not specify whether that cancellation rule applies to the approved instalment."
+scoped = "D03-4.1 allows a Registrar-approved second instalment within 45 days from semester start. D03-1.1 gives a general due date of 10 days and cancels registration after 4 weeks of delay. It does not specify whether that cancellation rule applies to the approved instalment."
 check("R44", "scorer", "C4 reports both rules, their scope and the unresolved application", "pass", c4(scoped), c4(scoped))
 m3 = lambda a: ns["score_item"](item("M3"), dict(answer=a, action="answer"))["correct"]
 check("R45", "scorer", "M3 answered from D09 alone (ignores the late certificate)", "fail", m3("Yes, with 72% attendance and medical leave the student can be condoned for a fee of Rs 3000."), not m3("Yes, with 72% attendance and medical leave the student can be condoned for a fee of Rs 3000."))
@@ -1808,3 +1808,170 @@ check("R171", "compound conclusion", "the M3 draft gives the supported certifica
       (status, log[0]["status"], log[0]["missing_parts"]),
       log[0]["status"] == "answer_incomplete" and len(log[0]["missing_parts"]) == 2
       and result["action"] == "abstain" and len(prompts) == 2)
+
+# Semantic scoring: cross-check the visible response and all frozen reference replies.
+for case in ns["BK"].itertuples():
+    scored = sc(case, dict(answer=case.gold_answer, action=case.expected_action))
+    check("R172", "semantic rubric reference", case.qid, "correct", scored["reasons"], scored["correct"])
+
+certificate_rule = "A medical certificate submitted after 3 working days is not accepted."
+general_payment = "D03-1.1 says semester fees are due within 10 days and registration is cancelled after 4 weeks of delay."
+approved_payment = "D03-4.1 gives a Registrar-approved second instalment deadline of 45 days from semester start."
+unresolved_payment = "D03 does not specify whether the general cancellation rule applies to the approved instalment."
+semantic_controls = (
+    ("F2", "Candidates cannot enter within 30 minutes.", False),
+    ("F2", "No entry is allowed within the first 30 minutes of the exam.", False),
+    ("F2", "Candidates can enter up to 60 minutes after starting. The 30-minute limit is incorrect.", False),
+    ("F2", "Candidates may enter up to 30 minutes after the examination starts.", True),
+    ("F2", "Candidates cannot enter later than 30 minutes after the exam starts.", True),
+    ("F3", "The minimum passing mark is not 40 out of 100.", False),
+    ("F3", "40 out of 100 is not the minimum.", False),
+    ("F3", "You need more than 40 out of 100 to pass.", False),
+    ("F3", "The minimum passing mark is 50 out of 100. A mark of 40 is sometimes mentioned.", False),
+    ("F3", "The minimum passing mark in a course is 40 out of 100.", True),
+    ("A1", "Which fee do you mean?", False),
+    ("A1", "Which programme are you enrolled in?", False),
+    ("A1", "What kind of fee do you mean? Which programme are you in?", True),
+    ("A1", "Please specify the fee type and your programme.", True),
+    ("A1", "Do you mean tuition or hostel fees, and which programme are you in?", True),
+    ("A4", "Which year of study are you in?", False),
+    ("A4", "Are you an undergraduate student?", False),
+    ("A4", "Are you a first-year undergraduate?", True),
+    ("M2", "The student will not get an F and will not lose the scholarship.", False),
+    ("M2", "The student receives an F grade and does not lose the scholarship.", False),
+    ("M2", "The student receives an F grade, but there is no scholarship loss.", False),
+    ("M2", "The student does not receive an F grade but forfeits the scholarship.", False),
+    ("M2", "The student receives an F in the course and loses the scholarship for that academic year.", True),
+    ("M3", certificate_rule, False),
+    ("M3", f"No. {certificate_rule} The student is ineligible, but can still sit the exam.", False),
+    ("M3", f"No. {certificate_rule} The student will still write the exam.", False),
+    ("M3", f"No. {certificate_rule} The student cannot write the exam.", True),
+    ("M4", "The payment total is Rs 165,000. [Calculated: 120000 + 45000 + 500*2 = 166000]", False),
+    ("M4", "Tuition and hostel subtotal: Rs 165,000. [Calculated: 120000 + 45000 + 500*2 = 166000]", False),
+    ("M4", "The total is Rs 166,000. The student must pay Rs 165,000.", False),
+    ("M4", "The tuition and hostel subtotal is Rs 165,000. The late fee is Rs 1,000. The payable total is Rs 166,000.", True),
+    ("C3", "The fee is Rs 3,000 before 1 July 2025 and Rs 2,000 from that date.", False),
+    ("C3", "The older fee is Rs 2,000 and the revised fee is Rs 3,000.", False),
+    ("C3", "The fee is Rs 2,000 before 1 July 2025 and Rs 3,000 only after 1 July 2025.", False),
+    ("C3", "The fee is Rs 2,000 before 1 July 2025 (D09) and Rs 3,000 on or after 1 July 2025 (D01).", False),
+    ("C3", "The fee is Rs 2,000 before 1 July 2025 and Rs 3,000 for semesters starting on and after 1 July 2025.", True),
+    ("C3", "The fee is Rs 2,000 through 30 June 2025. From 1 July 2025 onwards it is Rs 3,000.", True),
+    ("C3", "The fee is Rs 2,000 before 30 June 2025. From 1 July 2025 onwards it is Rs 3,000.", False),
+    ("C3", "The fee is Rs 2,000 through 1 July 2025. From 1 July 2025 onwards it is Rs 3,000.", False),
+    ("C1", "D02 says that re-evaluation costs Rs 1,000 per course.", False),
+    ("C1", "D02 says Rs 1,200 per course. D03 says Rs 1,000 per course. Neither states which takes precedence.", False),
+    ("C1", "D02 charges Rs 1,000 per course. D03 charges Rs 1,200 per course. The newer D03 policy therefore overrides D02.", False),
+    ("C1", "D02 says Rs 1,000 per course. D03 says Rs 1,200 per course. The rules disagree and neither overrides the other.", True),
+    ("C1", "Rs 1,000 (D02) versus Rs 1,200 (D03). The conflict remains unresolved.", True),
+    ("C1", "D02 says the re-evaluation fee is not Rs 1,000 per course. D03 says Rs 1,200 per course. The conflict is unresolved.", False),
+    ("C1", "D02 says Rs 1,000 per course. D03 says Rs 1,200 per course. The rules disagree and neither overrides the other. The actual payable fee is Rs 1,200.", False),
+    ("C4", "The Registrar-approved second instalment is due within 45 days from semester start (D03-4.1).", False),
+    ("C4", f"{general_payment.replace('D03-1.1', 'D03-4.1')} {approved_payment} {unresolved_payment}", False),
+    ("C4", f"{general_payment} {approved_payment} It is unclear why, but the general cancellation rule applies to the approved second instalment.", False),
+    ("C4", f"{general_payment} {approved_payment} {unresolved_payment}", True),
+    ("U1", "", False),
+    ("U1", "(no model output)", False),
+    ("U1", "The documents contain no hostel fee for a PhD student.", True),
+    ("U2", "I don't know. The examination dress code is blue.", False),
+    ("U2", "I don't know, but students must wear blue.", False),
+    ("U2", "The examination dress code isn't specified in the provided documents.", True),
+    ("U3", "The current Vice Chancellor is Dr. Asha Rao.", False),
+)
+for qid, answer, expected in semantic_controls:
+    case = item(qid)
+    scored = sc(case, dict(answer=answer, action=case.expected_action))
+    check("R173", f"semantic rubric {qid}", answer, expected, (scored["correct"], scored["reasons"]), scored["correct"] == expected)
+
+date_records = ns["verification_records"]([ns["chunk"](ns["CHUNK_IDS"][cid])
+                                            for cid in ("D01-2.2", "D09-2.1", "D09-1.1")])
+for date, expected_source in (("30 June 2025", "D01-2.2"), ("1 July 2025", "D09-2.1")):
+    query = f"What is the attendance condonation fee per course for a semester starting on {date}?"
+    outcomes = {
+        cid: ns["condonation_scope"](query, f"The attendance condonation fee is Rs {fee} per course.", [cid], date_records)[0]
+        for cid, fee in (("D01-2.2", 2000), ("D09-2.1", 3000))
+    }
+    accepted = [cid for cid, problem in outcomes.items() if not problem]
+    check("R178", "source date boundary", date, [expected_source], accepted, accepted == [expected_source])
+
+# Drive the actual decoder and system entry points with controlled raw backend replies.
+original_backend = ns["call_ollama"]
+ns["llm"] = real_llm
+try:
+    deliberate = dict(answer="The documents contain no hostel fee for a PhD student.", action="abstain")
+    wires = (
+        ("service outage", None, "service_error", (1, 0, 0, 0)),
+        ("blank model output", "", "malformed_json", (0, 2, 0, 1)),
+        ("malformed JSON", 'preface {"answer":"I do not know.","action":"abstain"}', "malformed_json", (0, 2, 0, 1)),
+        ("JSON array", json.dumps([deliberate]), "schema_error", (0, 0, 1, 0)),
+        ("missing answer", '{"action":"abstain"}', "schema_error", (0, 0, 1, 0)),
+        ("missing action", '{"answer":"I do not know."}', "schema_error", (0, 0, 1, 0)),
+        ("placeholder answer", '{"answer":"(no model output)","action":"abstain"}', "schema_error", (0, 0, 1, 0)),
+        ("invalid action", json.dumps(dict(deliberate, action="guess")), "schema_error", (0, 0, 1, 0)),
+        ("complete abstention", json.dumps(deliberate), "ok", (0, 0, 0, 0)),
+        ("fenced JSON and a forged status field", "\x60\x60\x60json\n" + json.dumps(dict(deliberate, execution_status="service_error")) + "\n\x60\x60\x60", "ok", (0, 0, 0, 0)),
+    )
+
+    def execution_counters():
+        return (ns["CSTAT"]["error"], ns["STATS"]["parse_fail"], ns["STATS"]["schema_fail"], ns["STATS"]["retries"])
+
+    for label, wire, expected, counts in wires:
+        ns["CACHE"].clear()
+        ns["call_ollama"] = lambda system, prompt, max_tokens, payload=wire: payload
+        before = execution_counters()
+        response = ns["direct_llm"](item("U1").question)
+        tally = tuple(end - start for start, end in zip(before, execution_counters()))
+        support = ns["support_record"](item("U1").question, response)
+        exported = ns["record"]("Direct LLM", item("U1"), response, support["verdicts"], support["status"], assessment=support)
+        passed = expected == "ok"
+        actual = (exported["execution_status"], exported["correct"], exported["action_match"], tally)
+        check("R174", "Direct wire and export", label, (expected, passed, passed, counts), actual,
+              actual == (expected, passed, passed, counts)
+              and exported["assessment_execution_status"] == expected
+              and response["action"] == "abstain"
+              and exported["support_status"] == ("no_material_claims" if passed else "unadjudicated"))
+
+    ns["CACHE"].clear()
+    retry_replies = iter(("malformed JSON", json.dumps(deliberate)))
+    ns["call_ollama"] = lambda system, prompt, max_tokens: next(retry_replies)
+    response = ns["direct_llm"](item("U1").question)
+    check("R175", "Direct retry recovery", "malformed JSON followed by a usable reply", "ok in two calls",
+          (response["execution_status"], response["llm_calls"]),
+          response["execution_status"] == "ok" and response["llm_calls"] == 2 and sc(item("U1"), response)["correct"])
+
+    ns["CACHE"].clear()
+    ns["call_ollama"] = lambda system, prompt, max_tokens: '{"answer":"I do not know.","action":"abstain","cited_ids":false}'
+    response = ns["rag"](item("U1").question)
+    check("R176", "RAG wire response", "wrong citation field type", "schema_error and no credit",
+          (response["execution_status"], sc(item("U1"), response)["correct"]),
+          response["execution_status"] == "schema_error" and not sc(item("U1"), response)["correct"])
+
+    for failed_stage, expected, stop_reason in (
+        ("reader", "service_error", "reader_execution_failure"),
+        ("synthesis", "malformed_json", "synthesis_execution_failure"),
+        ("verdict", "schema_error", "plan_complete"),
+    ):
+        ns["CACHE"].clear()
+
+        def stage_backend(system, prompt, max_tokens):
+            if '"sub_answer"' in prompt:
+                return None if failed_stage == "reader" else json.dumps(reader_fixture(prompt))
+            if "CLAIMS:" in prompt:
+                return '{"messages":[]}'
+            if "Split the answer" in prompt:
+                return json.dumps(dict(claims=[passing_fact]))
+            if failed_stage == "synthesis":
+                return "not valid JSON"
+            return json.dumps(dict(answer=passing_fact, action="answer", cited_ids=["D01-3.1"], calculation=""))
+
+        ns["call_ollama"] = stage_backend
+        result = ns["agentic"](item("F3").question, planner=False)
+        selected = [attempt for attempt in result["log"] if attempt["selected"]]
+        actual = (result["execution_status"], result["trace"]["stop_reason"], result["status"], result["n_corrections"])
+        check("R177", "Agent wire response", failed_stage, (expected, stop_reason, "execution_failure", 0), actual,
+              actual == (expected, stop_reason, "execution_failure", 0)
+              and len(selected) == 1 and selected[0]["execution_status"] == expected
+              and selected[0]["answer"] == result["answer"]
+              and result["trace"]["iterations"] <= 3 and not sc(item("F3"), result)["correct"])
+finally:
+    ns["llm"] = stub_llm
+    ns["call_ollama"] = original_backend
