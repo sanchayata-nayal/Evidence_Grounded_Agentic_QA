@@ -46,6 +46,7 @@ checks = {
     and first["cycle"] < second["cycle"] and second["depends_on"] == 1,
     "policy_and_tuition": first is not None and second is not None
     and policy in first["finding_evidence_ids"] and tuition in second["finding_evidence_ids"]
+    and second["finding_origin"] == "structured_table"
     and first["finding"] in second["retrieval_query"],
     "calculator": calc.get("status") == "ok" and calc.get("value") == 75000
     and calc.get("withdrawal_refund", {}).get("rate_percent") == 50,

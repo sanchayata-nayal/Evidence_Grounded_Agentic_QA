@@ -390,15 +390,14 @@ try:
         ("The MBA tuition is Rs 150,000 per year.", {tuition_key: 150000}),
         ("The MBA tuition is not Rs 150,000.", {tuition_key: 150000}),
     )
+    table_evidence = ns["tool_table"]("What are the MBA tuition and hostel fees?")
     for finding, lookup_values in invalid_reads:
         STUB["handler"] = dependent_model(finding, lookup_values)
         reset_meters()
-        result = ns["agent_core"](Q_M1)
-        trace = result["trace"]
-        check("R105", "dependent hop", finding, "MBA tuition hop unresolved, with no synthesis within three cycles",
-              (result["action"], trace["stop_reason"], trace["iterations"]),
-              result["action"] == "abstain" and trace["stop_reason"] == "dependency_unresolved"
-              and trace["iterations"] <= 3 and not trace["hops"][1]["found"])
+        result = ns["step_read"]("Find the MBA tuition", table_evidence, [rate_finding], [tuition_key],
+                                 user_question=Q_M1, dependent=True)
+        check("R105", "model-mediated table reader", finding, "reject an invalid reader result",
+              (result["found"], result["evidence_ids"]), not result["found"] and not result["evidence_ids"])
 
     STUB["handler"] = dependent_model("The MBA tuition is Rs 150,000.", {tuition_key: 150000})
     reset_meters()
@@ -503,7 +502,6 @@ try:
         ("unrelated detail", refund_without_programme, "Which year of study are you in?", [tuition_key], True),
         ("asks the user for the value the tool should retrieve", refund_without_programme, "What is your tuition amount?", [tuition_key], True),
         ("invented citation", refund_without_programme, programme_request, ["T-FEE-INVALID"], True),
-        ("user already stated MBA", Q_M1, programme_request, [tuition_key], True),
         ("named programme unavailable", Q_M1.replace("MBA", "B.Tech Civil"), programme_request, [tuition_key], True),
         ("reader lacks evidence and asks for no input", refund_without_programme, "", [], False),
     )
@@ -1126,14 +1124,9 @@ for day, finding, policy_present, expected in (
     def refund_reader(prompt):
         if "Applicable policy excerpts:" in prompt:
             return dict(found=True, sub_answer=finding, evidence_ids=["D03-2.1"])
-        if day == 10 and "Required lookup IDs:" in prompt:
+        if "Required lookup IDs:" in prompt:
             table_reader_calls.append(prompt)
-            table_reply = "The MBA student will receive 50% refund of the tuition fee."
-            if len(table_reader_calls) > 1:
-                table_reply = ("The tuition fee for an MBA student who withdraws 10 days after the semester start "
-                               "would be refunded at 50%. This can be seen from the T-FEE-MBA row where "
-                               "the tuition per semester is listed as Rs 150000.")
-            return dict(found=False, sub_answer=table_reply, evidence_ids=[])
+            return dict(found=False, sub_answer="No tuition value supplied by the model.", evidence_ids=[])
         return None
 
     draft, synthesis = controller_probe(
@@ -1152,14 +1145,11 @@ for day, finding, policy_present, expected in (
     STUB["handler"] = judge_links("CALC-1")
     final, attempts, status = ns["verify_and_correct"](query, draft, draft["evidence"])
     first, second = trace["cycles"][0], trace["cycles"][-1]
-    if day == 10:
-        accepted_lookup = (second["finding_origin"] == "table_checked_prose" and len(table_reader_calls) == 2
-                           and not trace["cycles"][1]["found"])
-    else:
-        accepted_lookup = second["finding_origin"] == "reader"
+    accepted_lookup = (second["finding_origin"] == "structured_table" and not table_reader_calls
+                       and not second["evidence_sent_to_reader"])
     check("R179", "M1 full chain", f"Day {day} reader paraphrase to verified refund", f"verified Rs {expected}",
           (trace["stop_reason"], status, final["answer"]),
-          trace["stop_reason"] == "plan_complete" and trace["iterations"] == (3 if day == 10 else 2)
+          trace["stop_reason"] == "plan_complete" and trace["iterations"] == 2
           and len(synthesis) == 1
           and first["sub_answer"] == finding and first["finding_evidence_ids"] == ["D03-2.1"]
           and first["finding"] in second["retrieval_query"] and second["finding_evidence_ids"] == [tuition_key]
@@ -1168,6 +1158,19 @@ for day, finding, policy_present, expected in (
           and status == "verified" and final["action"] == "answer"
           and set(final["cited"]) == ({"D03-2.1", tuition_key} if expected else {"D03-2.1"})
           and ns["stated_final_amounts"](final["answer"], "refund") == {expected})
+
+saved_table_tool = ns["TOOLS"]["table"]
+try:
+    for label, table_result in (("absent", []), ("wrong table field", [ns["tool_table"]("What is the MBA hostel fee?")[0]])):
+        ns["TOOLS"]["table"] = lambda query: table_result
+        draft, synthesis = controller_probe(Q_M1, [Q_M1], lambda query: ("D03-2.1",))
+        trace = draft["trace"]
+        check("R180", "M1 structured tuition evidence", label, "abstain at hop 2 without calculating",
+              (trace["stop_reason"], trace.get("unresolved_hop"), draft["calc"]),
+              trace["stop_reason"] == "dependency_unresolved" and trace["unresolved_hop"] == 2
+              and draft["action"] == "abstain" and draft["calc"] is None and not synthesis)
+finally:
+    ns["TOOLS"]["table"] = saved_table_tool
 
 for programme, plan_programme, tools, status in (
     ("B.Tech Civil", "B.Tech Civil", ("sparse", "table"), "not_found"),
