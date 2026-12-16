@@ -287,7 +287,8 @@ def matches_withdrawal_finding(answer, rule):
             and not re.search(r"\b(?:not|never|no|cannot|can't|won't|without)\b", answer, re.I))
 
 
-def step_read(subq, evid, prior, lookup_ids=None, user_question=None, requirement=None, dependent=False):
+def step_read(subq, evid, prior, lookup_ids=None, user_question=None, requirement=None, dependent=False,
+              use_table_value=False):
     records = {ekey(c).rstrip("|"): c for c in evid if c.get("status", "ok") == "ok" and c["text"].strip()}
     extra = f"ORIGINAL REQUEST: {user_question}\n" if user_question and user_question != subq else ""
     if prior:
@@ -326,6 +327,7 @@ def step_read(subq, evid, prior, lookup_ids=None, user_question=None, requiremen
         return dict(sub_answer="", finding="", found=False, evidence_ids=[], clarification_evidence_ids=[],
                     missing="A usable response from the evidence reader.", needs_clar=False, clar="", execution_status=status)
     answer = r["sub_answer"].strip() if isinstance(r.get("sub_answer"), str) else ""
+    finding_origin = "reader"
     cited_ids = set(as_list(r.get("evidence_ids"))).intersection(records)
     missing = as_str(r.get("missing")).strip()
     finding = answer
@@ -359,15 +361,25 @@ def step_read(subq, evid, prior, lookup_ids=None, user_question=None, requiremen
         valid = (bool(expected) and len(expected) == len(lookup_ids) == len(proposed)
                  and stated == expected and expected.keys() <= cited_ids
                  and lookup_reply_matches(answer, [records[key] for key in expected]))
+        if not valid and use_table_value and len(expected) == len(lookup_ids) == 1 and not r.get("lookup_values"):
+            key, value = next(iter(expected.items()))
+            row = records[key]
+            claims = [unit for unit in reply_units(answer) if rs_amounts(unit)]
+            if (row["field"] == "tuition_per_semester_inr" and not as_bool(r.get("needs_clarification"))
+                    and len(claims) == 1 and rs_amounts(claims[0]) == [value]
+                    and re.search(r"\btuition\b", claims[0], re.I)
+                    and lookup_reply_matches(claims[0], [row])):
+                valid = True
+                finding_origin = "table_checked_prose"
         grounded = list(expected) if valid else []
         finding = ". ".join(records[key]["text"] for key in grounded)
         if not valid:
             missing = "The exact numeric values and evidence IDs for the requested programme fields."
-    found = as_bool(r.get("found")) and bool(answer) and bool(grounded)
+    found = (as_bool(r.get("found")) or finding_origin == "table_checked_prose") and bool(answer) and bool(grounded)
     return dict(sub_answer=answer, finding=finding if found else "", found=found, evidence_ids=grounded,
                 clarification_evidence_ids=sorted(cited_ids), missing=missing,
                 needs_clar=as_bool(r.get("needs_clarification")), clar=as_str(r.get("clarification")).strip(),
-                execution_status=status)
+                execution_status=status, finding_origin=finding_origin)
 
 
 FIRST_YEAR = r"(?:first|1st)[- ]year"
@@ -928,8 +940,12 @@ lib(r'''def agent_core(q, planner=True, tools=("sparse", "dense", "table"), max_
             per_hop[i] = merge_round_robin([indexed + per_hop[i]], 8)
         read_ev = per_hop[i]
         prior = [x["finding"] for x in hops[:i]]
+        use_table_value = (h["requirement"] == "table" and i > 0
+                           and hops[i - 1]["requirement"] == "withdrawal_rate"
+                           and any(tool["tool"] == "table" and tool["output"] == lookup_ids for tool in used))
         step = step_read(h["subquestion"], read_ev, prior, lookup_ids, user_question=q,
-                         requirement=h["requirement"], dependent=len(hops) > 1)
+                         requirement=h["requirement"], dependent=len(hops) > 1,
+                         use_table_value=use_table_value)
         needs_input = detail and clarification_sources(detail, q, h["subquestion"], read_ev)
         repeated_finding = any(toks(candidate) == toks(finding) for candidate in (step["finding"], step["sub_answer"])
                                if candidate for finding in prior)
@@ -947,8 +963,10 @@ lib(r'''def agent_core(q, planner=True, tools=("sparse", "dense", "table"), max_
             step["missing"] = "A user input is needed for this step. " + CLARIFICATION_QUESTIONS[detail][0]
         elif not h["found"] and not step["missing"]:
             step["missing"] = "A nonempty finding supported by evidence from this hop."
+        finding_origin = step.get("finding_origin", "reader")
         trace["cycles"].append(dict(cycle=cyc, hop=h["hop"], required=h["required"], depends_on=h["depends_on"], attempt=h["attempts"], subquestion=h["subquestion"], requirement=h["requirement"], retrieval_query=rq, tools=used,
-                                    evidence_sent_to_reader=[ekey(c).rstrip("|") for c in read_ev], sub_answer=step["sub_answer"], found=h["found"], missing=step["missing"],
+                                    evidence_sent_to_reader=[ekey(c).rstrip("|") for c in read_ev],
+                                    sub_answer=step["sub_answer"], found=h["found"], missing=step["missing"], finding_origin=finding_origin,
                                     finding=h["finding"], finding_evidence_ids=h["evidence_ids"], required_lookup_ids=lookup_ids,
                                     execution_status=step["execution_status"]))
         if step["needs_clar"]:
@@ -995,6 +1013,8 @@ def show_trace(q, r):
         print(f"  cycle {c['cycle']} (hop {c['hop']}, required={c['required']}, depends on hop {c['depends_on']}, attempt {c['attempt']}): {c['subquestion'][:90]!r}"); print(f"    retrieval query: {c['retrieval_query'][:150]!r}")
         for u in c["tools"]: print(f"    tool {u['tool']:6s} status={u['statuses']} -> {u['output']}")
         print(f"    evidence sent to reader: {c['evidence_sent_to_reader']}"); print(f"    reader: found={c['found']} sub_answer={c['sub_answer'][:140]!r}")
+        if c.get("finding_origin") == "table_checked_prose":
+            print("    checked the stated tuition against the exact field returned by the table tool")
         if c["found"]:
             print(f"    accepted finding: {c['finding']} | evidence: {c['finding_evidence_ids']}")
         if c["required_lookup_ids"] is not None:

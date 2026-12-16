@@ -1121,9 +1121,19 @@ for day, finding, policy_present, expected in (
 ):
     query = Q_M1.replace("10 days", f"{day} days")
 
+    table_reader_calls = []
+
     def refund_reader(prompt):
         if "Applicable policy excerpts:" in prompt:
             return dict(found=True, sub_answer=finding, evidence_ids=["D03-2.1"])
+        if day == 10 and "Required lookup IDs:" in prompt:
+            table_reader_calls.append(prompt)
+            table_reply = "The MBA student will receive 50% refund of the tuition fee."
+            if len(table_reader_calls) > 1:
+                table_reply = ("The tuition fee for an MBA student who withdraws 10 days after the semester start "
+                               "would be refunded at 50%. This can be seen from the T-FEE-MBA row where "
+                               "the tuition per semester is listed as Rs 150000.")
+            return dict(found=False, sub_answer=table_reply, evidence_ids=[])
         return None
 
     draft, synthesis = controller_probe(
@@ -1141,12 +1151,19 @@ for day, finding, policy_present, expected in (
         continue
     STUB["handler"] = judge_links("CALC-1")
     final, attempts, status = ns["verify_and_correct"](query, draft, draft["evidence"])
-    first, second = trace["cycles"]
+    first, second = trace["cycles"][0], trace["cycles"][-1]
+    if day == 10:
+        accepted_lookup = (second["finding_origin"] == "table_checked_prose" and len(table_reader_calls) == 2
+                           and not trace["cycles"][1]["found"])
+    else:
+        accepted_lookup = second["finding_origin"] == "reader"
     check("R179", "M1 full chain", f"Day {day} reader paraphrase to verified refund", f"verified Rs {expected}",
           (trace["stop_reason"], status, final["answer"]),
-          trace["stop_reason"] == "plan_complete" and trace["iterations"] == 2 and len(synthesis) == 1
+          trace["stop_reason"] == "plan_complete" and trace["iterations"] == (3 if day == 10 else 2)
+          and len(synthesis) == 1
           and first["sub_answer"] == finding and first["finding_evidence_ids"] == ["D03-2.1"]
           and first["finding"] in second["retrieval_query"] and second["finding_evidence_ids"] == [tuition_key]
+          and accepted_lookup
           and draft["calc"]["value"] == expected and draft["calc"]["status"] == "ok"
           and status == "verified" and final["action"] == "answer"
           and set(final["cited"]) == ({"D03-2.1", tuition_key} if expected else {"D03-2.1"})
