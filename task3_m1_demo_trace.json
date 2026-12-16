@@ -1,0 +1,510 @@
+{
+  "run": {
+    "run_id": "group12_m1_demo_20261217_034704",
+    "started": "2026-12-17T03:47:06",
+    "backend": "hf",
+    "model": "Qwen/Qwen2.5-1.5B-Instruct",
+    "encoder": "sentence-transformers/all-MiniLM-L6-v2",
+    "seed": 42,
+    "temperature": 0,
+    "replay_cache": null,
+    "notes": [],
+    "encoder_revision": "1110a243fdf4706b3f48f1d95db1a4f5529b4d41",
+    "benchmark_version": "v4 (semantic rubric, execution status and scored reference replies)",
+    "benchmark_hash": "b8ff2d74f4f4e778",
+    "model_digest": "989aa7980e4cf806f80c7fef2b1adb7bc71aa306",
+    "model_size": 1543714304,
+    "llm_device": "cpu",
+    "latency_metric": "end-to-end elapsed seconds",
+    "cache_policy": "separate cache keys per system and configuration; reuse within a scope"
+  },
+  "source_sha256": {
+    "s0_setup.py": "562b15b25cfc52d8b089eda3ba31214e4b0b39ff5fb79a8407bfdc92a9cc8ba0",
+    "s1_task1.py": "8e4ab6f33dad639fe1860b3825ca88db25c6ed1bf7edde3205f0ac2e2402a97c",
+    "s2_task2.py": "935cf0402afd1f73912c694eb16e479991c4ad30d17df8fe4ed1fc6f1d610e1c",
+    "s3_task3.py": "62c1a39fa7ecb7e680a9608844088d035adc2439d3ab380627dfcd5c9134a1c0",
+    "s4_task4.py": "6a4537364fdf91af457d6fcd97d3a0e87f8adbfbd7b137c1e4f3372215156100",
+    "s5_task5.py": "4eb02d4120cfb9664fb5185a833714ff6eb0496a0e9c01ecf97e30aa8dc8041f"
+  },
+  "question": "An MBA student withdraws from the programme 10 days after the semester started. How much tuition fee will be refunded?",
+  "result": {
+    "draft": {
+      "answer": "The available NIT documents do not contain enough evidence to answer this question.",
+      "action": "abstain",
+      "cited": [],
+      "calc": null,
+      "execution_status": "ok"
+    },
+    "trace": {
+      "query": "An MBA student withdraws from the programme 10 days after the semester started. How much tuition fee will be refunded?",
+      "cycles": [
+        {
+          "cycle": 1,
+          "hop": 1,
+          "required": true,
+          "depends_on": null,
+          "attempt": 1,
+          "subquestion": "Which rule or rate applies to this situation? An MBA student withdraws from the programme 10 days after the semester started. How much tuition fee will be refunded?",
+          "requirement": "withdrawal_rate",
+          "retrieval_query": "Which rule or rate applies to this situation? An MBA student withdraws from the programme 10 days after the semester started. How much tuition fee will be refunded?",
+          "tools": [
+            {
+              "tool": "sparse",
+              "input": "Which rule or rate applies to this situation? An MBA student withdraws from the programme 10 days after the semester started. How much tuition fee will be refunded?",
+              "output": [
+                "D03-2.1",
+                "D03-1.1",
+                "T-FEE-MBA",
+                "T-CRED-MBA"
+              ],
+              "statuses": [
+                "ok"
+              ]
+            },
+            {
+              "tool": "dense",
+              "input": "Which rule or rate applies to this situation? An MBA student withdraws from the programme 10 days after the semester started. How much tuition fee will be refunded?",
+              "output": [
+                "D03-2.1",
+                "T-FEE-MBA",
+                "D03-4.1",
+                "D03-1.1"
+              ],
+              "statuses": [
+                "ok"
+              ]
+            }
+          ],
+          "evidence_sent_to_reader": [
+            "D03-2.1",
+            "D03-1.1",
+            "T-FEE-MBA",
+            "D03-4.1",
+            "T-CRED-MBA"
+          ],
+          "sub_answer": "The student withdraws within the first 14 days of the semester, so they will receive 50% of the tuition fee refunded.",
+          "found": true,
+          "missing": "",
+          "finding_origin": "reader",
+          "finding": "On withdrawal within the first 14 days of the semester, 50% of the tuition fee is refunded.",
+          "finding_evidence_ids": [
+            "D03-2.1"
+          ],
+          "required_lookup_ids": null,
+          "execution_status": "ok"
+        },
+        {
+          "cycle": 2,
+          "hop": 2,
+          "required": true,
+          "depends_on": 1,
+          "attempt": 1,
+          "subquestion": "Which programme values are needed from the table? An MBA student withdraws from the programme 10 days after the semester started. How much tuition fee will be refunded?",
+          "requirement": "table",
+          "retrieval_query": "Which programme values are needed from the table? An MBA student withdraws from the programme 10 days after the semester started. How much tuition fee will be refunded? On withdrawal within the first 14 days of the semester, 50% of the tuition fee is refunded.",
+          "tools": [
+            {
+              "tool": "table",
+              "input": "Which programme values are needed from the table? An MBA student withdraws from the programme 10 days after the semester started. How much tuition fee will be refunded? On withdrawal within the first 14 days of the semester, 50% of the tuition fee is refunded.",
+              "output": [
+                "T-FEE-MBA|tuition_per_semester_inr"
+              ],
+              "statuses": [
+                "ok"
+              ]
+            }
+          ],
+          "evidence_sent_to_reader": [
+            "T-FEE-MBA|tuition_per_semester_inr"
+          ],
+          "sub_answer": "The MBA student will receive 50% refund of the tuition fee.",
+          "found": false,
+          "missing": "The exact numeric values and evidence IDs for the requested programme fields.",
+          "finding_origin": "reader",
+          "finding": "",
+          "finding_evidence_ids": [],
+          "required_lookup_ids": [
+            "T-FEE-MBA|tuition_per_semester_inr"
+          ],
+          "execution_status": "ok"
+        },
+        {
+          "cycle": 3,
+          "hop": 2,
+          "required": true,
+          "depends_on": 1,
+          "attempt": 2,
+          "subquestion": "Which programme values are needed from the table? An MBA student withdraws from the programme 10 days after the semester started. How much tuition fee will be refunded?",
+          "requirement": "table",
+          "retrieval_query": "Which programme values are needed from the table? An MBA student withdraws from the programme 10 days after the semester started. How much tuition fee will be refunded? On withdrawal within the first 14 days of the semester, 50% of the tuition fee is refunded. The exact numeric values and evidence IDs for the requested programme fields.",
+          "tools": [
+            {
+              "tool": "table",
+              "input": "Which programme values are needed from the table? An MBA student withdraws from the programme 10 days after the semester started. How much tuition fee will be refunded? On withdrawal within the first 14 days of the semester, 50% of the tuition fee is refunded. The exact numeric values and evidence IDs for the requested programme fields.",
+              "output": [
+                "T-FEE-MBA|tuition_per_semester_inr"
+              ],
+              "statuses": [
+                "ok"
+              ]
+            },
+            {
+              "tool": "sparse",
+              "input": "Which programme values are needed from the table? An MBA student withdraws from the programme 10 days after the semester started. How much tuition fee will be refunded? On withdrawal within the first 14 days of the semester, 50% of the tuition fee is refunded. The exact numeric values and evidence IDs for the requested programme fields.",
+              "output": [
+                "D03-2.1",
+                "D03-1.1",
+                "D02-2.1",
+                "T-CRED-MBA"
+              ],
+              "statuses": [
+                "ok"
+              ]
+            },
+            {
+              "tool": "dense",
+              "input": "Which programme values are needed from the table? An MBA student withdraws from the programme 10 days after the semester started. How much tuition fee will be refunded? On withdrawal within the first 14 days of the semester, 50% of the tuition fee is refunded. The exact numeric values and evidence IDs for the requested programme fields.",
+              "output": [
+                "T-FEE-MBA",
+                "D03-2.1",
+                "T-CRED-MBA",
+                "D03-5.1"
+              ],
+              "statuses": [
+                "ok"
+              ]
+            }
+          ],
+          "evidence_sent_to_reader": [
+            "T-FEE-MBA|tuition_per_semester_inr",
+            "D03-2.1",
+            "T-FEE-MBA",
+            "D03-1.1",
+            "D02-2.1",
+            "T-CRED-MBA",
+            "D03-5.1"
+          ],
+          "sub_answer": "The tuition fee for an MBA student who withdraws 10 days after the semester start would be refunded at 50%. This can be seen from the T-FEE-MBA row where the tuition per semester is listed as Rs 150000.",
+          "found": false,
+          "missing": "The exact numeric values and evidence IDs for the requested programme fields.",
+          "finding_origin": "reader",
+          "finding": "",
+          "finding_evidence_ids": [],
+          "required_lookup_ids": [
+            "T-FEE-MBA|tuition_per_semester_inr"
+          ],
+          "execution_status": "ok"
+        }
+      ],
+      "sanitiser_flags": [],
+      "notes": [],
+      "hops": [
+        {
+          "hop": 1,
+          "subquestion": "Which rule or rate applies to this situation? An MBA student withdraws from the programme 10 days after the semester started. How much tuition fee will be refunded?",
+          "required": true,
+          "depends_on": null,
+          "tools": [
+            "sparse",
+            "dense"
+          ],
+          "requirement": "withdrawal_rate",
+          "found": true,
+          "finding": "On withdrawal within the first 14 days of the semester, 50% of the tuition fee is refunded.",
+          "attempts": 1,
+          "evidence_ids": [
+            "D03-2.1"
+          ]
+        },
+        {
+          "hop": 2,
+          "subquestion": "Which programme values are needed from the table? An MBA student withdraws from the programme 10 days after the semester started. How much tuition fee will be refunded?",
+          "required": true,
+          "depends_on": 1,
+          "tools": [
+            "table"
+          ],
+          "requirement": "table",
+          "found": false,
+          "finding": "",
+          "attempts": 2,
+          "evidence_ids": []
+        }
+      ],
+      "generator_evidence": [],
+      "generator_findings": [],
+      "plan": {
+        "qtype": "multihop",
+        "tools": [
+          "dense",
+          "table"
+        ],
+        "subquestions": [
+          "Which rule or rate applies to this situation? An MBA student withdraws from the programme 10 days after the semester started. How much tuition fee will be refunded?",
+          "Which programme values are needed from the table? An MBA student withdraws from the programme 10 days after the semester started. How much tuition fee will be refunded?"
+        ],
+        "clarification": "",
+        "source": "planner + dependency template",
+        "execution_status": "ok",
+        "planner_qtype": "factual",
+        "hop_tools": [
+          [
+            "sparse",
+            "dense"
+          ],
+          [
+            "table"
+          ]
+        ]
+      },
+      "iterations": 3,
+      "stop_reason": "dependency_unresolved",
+      "unresolved_hop": 2
+    },
+    "evidence": [
+      {
+        "chunk_id": "D03-2.1",
+        "doc_id": "D03",
+        "doc_title": "Fee and Refund Policy",
+        "version": "1.4",
+        "date": "2024-06-15",
+        "section": "2.1",
+        "section_title": "Refund on withdrawal",
+        "text": "On withdrawal before the semester starts, 90% of the tuition fee is refunded. On withdrawal within the first 14 days of the semester, 50% of the tuition fee is refunded. No refund is given for withdrawal after 14 days. Hostel and mess charges are refunded pro rata only if the room is vacated within the same period.",
+        "n_words": 57,
+        "score": 10.7721532272559,
+        "field": "",
+        "status": "ok"
+      },
+      {
+        "chunk_id": "T-FEE-MBA",
+        "doc_id": "T-FEE",
+        "version": "table",
+        "date": "n/a",
+        "score": 1.0,
+        "field": "tuition_per_semester_inr",
+        "value": 150000,
+        "status": "ok",
+        "text": "T-FEE row MBA: tuition_per_semester_inr = 150000"
+      },
+      {
+        "chunk_id": "D03-1.1",
+        "doc_id": "D03",
+        "doc_title": "Fee and Refund Policy",
+        "version": "1.4",
+        "date": "2024-06-15",
+        "section": "1.1",
+        "section_title": "Payment due date and late fee",
+        "text": "Semester fees must be paid within the first 10 days of the semester. A late fee of Rs 500 per week of delay (or part thereof) is charged for up to 4 weeks. If the fee is not paid after 4 weeks, the registration for the semester is cancelled.",
+        "n_words": 49,
+        "score": 7.000608655804277,
+        "field": "",
+        "status": "ok"
+      },
+      {
+        "chunk_id": "T-FEE-MBA",
+        "doc_id": "T-FEE",
+        "doc_title": "Fee schedule table",
+        "version": "table",
+        "date": "n/a",
+        "section": "MBA",
+        "section_title": "fee row",
+        "text": "Fee schedule row for MBA: tuition per semester Rs 150000; hostel fee per semester Rs 50000; mess charge per month Rs 5000; caution deposit Rs 15000.",
+        "n_words": 26,
+        "score": 0.5963209867477417,
+        "field": "",
+        "status": "ok"
+      },
+      {
+        "chunk_id": "D03-4.1",
+        "doc_id": "D03",
+        "doc_title": "Fee and Refund Policy",
+        "version": "1.4",
+        "date": "2024-06-15",
+        "section": "4.1",
+        "section_title": "Instalments",
+        "text": "Payment of the semester fee in two instalments may be allowed by the Registrar on a written request. The second instalment must be paid within 45 days of the semester start.",
+        "n_words": 31,
+        "score": 0.5793455243110657,
+        "field": "",
+        "status": "ok"
+      },
+      {
+        "chunk_id": "T-CRED-MBA",
+        "doc_id": "T-CRED",
+        "doc_title": "Programme credit table",
+        "version": "table",
+        "date": "n/a",
+        "section": "MBA",
+        "section_title": "credit row",
+        "text": "Programme credit row for MBA: total credits 96; duration 4 semesters; maximum duration 8 semesters.",
+        "n_words": 15,
+        "score": 6.236438099690575,
+        "field": "",
+        "status": "ok"
+      },
+      {
+        "chunk_id": "D02-2.1",
+        "doc_id": "D02",
+        "doc_title": "Examination Policy",
+        "version": "2.1",
+        "date": "2024-08-01",
+        "section": "2.1",
+        "section_title": "Re-evaluation",
+        "text": "A student may apply for re-evaluation of an end-semester answer script within 7 calendar days of the publication of results. The re-evaluation fee is Rs 1000 per course. If the marks change, the fee is refunded.",
+        "n_words": 36,
+        "score": 13.22901004097984,
+        "field": "",
+        "status": "ok"
+      },
+      {
+        "chunk_id": "D03-5.1",
+        "doc_id": "D03",
+        "doc_title": "Fee and Refund Policy",
+        "version": "1.4",
+        "date": "2024-06-15",
+        "section": "5.1",
+        "section_title": "Fee schedule",
+        "text": "Tuition, hostel and caution deposit amounts for each programme are given in the fee schedule table (fee_schedule.csv) maintained by the Accounts Office.",
+        "n_words": 22,
+        "score": 0.5772477388381958,
+        "field": "",
+        "status": "ok"
+      }
+    ],
+    "log": [
+      {
+        "attempt": 0,
+        "answer": "The available NIT documents do not contain enough evidence to answer this question.",
+        "action": "abstain",
+        "calc": null,
+        "status": "not_applicable",
+        "extraction": "n/a",
+        "claims_source": "none",
+        "note": "No policy statement was present in the reply.",
+        "support_status": "no_material_claims",
+        "verdicts": [],
+        "evidence_ids": [],
+        "execution_status": "ok",
+        "generation_evidence_ids": [],
+        "supplemental_evidence_ids": [],
+        "original_context": {
+          "status": "no_material_claims",
+          "supported": 0,
+          "assessed": 0,
+          "evidence_ids": [],
+          "verdicts": []
+        },
+        "missing_parts": [],
+        "requested_citations": [],
+        "correction_searches": [],
+        "feedback": "",
+        "rejected_clarification": null,
+        "selected": true,
+        "emitted_citations": []
+      }
+    ],
+    "status": "not_applicable",
+    "answer": "The available NIT documents do not contain enough evidence to answer this question.",
+    "action": "abstain",
+    "cited": [],
+    "calc": null,
+    "execution_status": "ok",
+    "latency": 32.60846557900004,
+    "tools": 6,
+    "llm_calls": 4,
+    "tool_log": [
+      [
+        "agent",
+        "sparse"
+      ],
+      [
+        "agent",
+        "dense"
+      ],
+      [
+        "agent",
+        "table"
+      ],
+      [
+        "agent",
+        "table"
+      ],
+      [
+        "agent",
+        "sparse"
+      ],
+      [
+        "agent",
+        "dense"
+      ]
+    ],
+    "cache_hits": 0,
+    "cache_resumed": 0,
+    "cache_replayed": 0,
+    "draft_cost": {
+      "latency": 32.60795764799991,
+      "tools": 6,
+      "llm_calls": 4,
+      "tool_log": [
+        [
+          "agent",
+          "sparse"
+        ],
+        [
+          "agent",
+          "dense"
+        ],
+        [
+          "agent",
+          "table"
+        ],
+        [
+          "agent",
+          "table"
+        ],
+        [
+          "agent",
+          "sparse"
+        ],
+        [
+          "agent",
+          "dense"
+        ]
+      ],
+      "cache_hits": 0,
+      "cache_resumed": 0,
+      "cache_replayed": 0
+    },
+    "t_draft": 32.60795764799991,
+    "tools_draft": 6,
+    "calls_draft": 4,
+    "n_corrections": 0,
+    "stages_draft": {
+      "agent": [
+        "dense",
+        "sparse",
+        "table"
+      ]
+    },
+    "stages_final": {
+      "agent": [
+        "dense",
+        "sparse",
+        "table"
+      ]
+    },
+    "first_verdicts": [],
+    "final_verdicts": [],
+    "discarded_verdicts": [],
+    "draft_support_status": "no_material_claims",
+    "support_status": "no_material_claims"
+  },
+  "checks": {
+    "dependent_plan": false,
+    "policy_and_tuition": false,
+    "calculator": false,
+    "verified_answer": false,
+    "bounded": true
+  }
+}
