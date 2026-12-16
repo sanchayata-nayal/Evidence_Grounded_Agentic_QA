@@ -272,6 +272,21 @@ def lookup_reply_matches(answer, fields):
                 return False
     return True
 
+def matches_withdrawal_finding(answer, rule):
+    """Check a reader paraphrase against the retrieved rule for this withdrawal."""
+    schedule = rule["withdrawal_schedule"]
+    expected = rule["rate_percent"]
+    for period in withdrawal_periods(answer):
+        band = withdrawal_band_for_period(period, schedule["cutoff_days"])
+        if schedule["rates"].get(band) != expected:
+            return False
+    rates = {value for value, unit in quantities(answer) if unit == "percent"}
+    if expected == 0 and not rates:
+        return bool(re.search(r"\bno (?:tuition (?:fee )?)?refund\b", answer, re.I))
+    return (rates == {expected} and bool(re.search(r"\brefund\w*\b", answer, re.I))
+            and not re.search(r"\b(?:not|never|no|cannot|can't|won't|without)\b", answer, re.I))
+
+
 def step_read(subq, evid, prior, lookup_ids=None, user_question=None, requirement=None, dependent=False):
     records = {ekey(c).rstrip("|"): c for c in evid if c.get("status", "ok") == "ok" and c["text"].strip()}
     extra = f"ORIGINAL REQUEST: {user_question}\n" if user_question and user_question != subq else ""
@@ -318,6 +333,13 @@ def step_read(subq, evid, prior, lookup_ids=None, user_question=None, requiremen
         key = next((key for key, option in quotes.items() if key in cited_ids
                     and " ".join(answer.split()).rstrip(".").casefold()
                     == " ".join(option["quote"].split()).rstrip(".").casefold()), None)
+        if key is None and requirement == "withdrawal_rate":
+            for candidate in quotes:
+                if candidate in cited_ids:
+                    rule, _ = withdrawal_rule(user_question, [records[candidate]])
+                    if rule is not None and matches_withdrawal_finding(answer, rule):
+                        key = candidate
+                        break
         grounded = [key, *quotes[key]["scope_ids"]] if key else []
         finding = " ".join([quotes[key]["quote"], *(records[c]["text"] for c in grounded[1:])]) if key else ""
         if not key:

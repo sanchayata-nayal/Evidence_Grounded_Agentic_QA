@@ -1111,6 +1111,47 @@ for rule, rate, total in ((corpus_record("D03-2.1"), "50%", 75000), (modified_re
           and list(blocks)[:2] == ["D03-2.1", tuition_key] and rate in trace["generator_findings"][0]
           and "150000" in trace["generator_findings"][1])
 
+observed_refund_finding = ("The student withdraws within the first 14 days of the semester, "
+                           "so they will receive 50% of the tuition fee refunded.")
+for day, finding, policy_present, expected in (
+    (10, observed_refund_finding, True, 75000),
+    (15, "The student withdrew 15 days after the semester started, so no tuition fee refund is due.", True, 0),
+    (10, observed_refund_finding, False, None),
+    (10, "The student will not receive a 50% tuition refund.", True, None),
+):
+    query = Q_M1.replace("10 days", f"{day} days")
+
+    def refund_reader(prompt):
+        if "Applicable policy excerpts:" in prompt:
+            return dict(found=True, sub_answer=finding, evidence_ids=["D03-2.1"])
+        return None
+
+    draft, synthesis = controller_probe(
+        query, [query], lambda rq: ("D03-2.1",) if policy_present else ("D03-1.1",),
+        read=refund_reader, answer=f"The tuition refund is Rs {expected}.",
+        expression="150000 * 0.5" if day == 10 else "0",
+    )
+    trace = draft["trace"]
+    if expected is None:
+        check("R179", "M1 full chain", finding if policy_present else "Policy absent despite reader citation",
+              "abstain at hop 1 without synthesis", (trace["stop_reason"], len(synthesis)),
+              draft["action"] == "abstain" and trace["stop_reason"] == "dependency_unresolved"
+              and trace["unresolved_hop"] == 1 and trace["iterations"] == 3 and not synthesis
+              and draft["calc"] is None)
+        continue
+    STUB["handler"] = judge_links("CALC-1")
+    final, attempts, status = ns["verify_and_correct"](query, draft, draft["evidence"])
+    first, second = trace["cycles"]
+    check("R179", "M1 full chain", f"Day {day} reader paraphrase to verified refund", f"verified Rs {expected}",
+          (trace["stop_reason"], status, final["answer"]),
+          trace["stop_reason"] == "plan_complete" and trace["iterations"] == 2 and len(synthesis) == 1
+          and first["sub_answer"] == finding and first["finding_evidence_ids"] == ["D03-2.1"]
+          and first["finding"] in second["retrieval_query"] and second["finding_evidence_ids"] == [tuition_key]
+          and draft["calc"]["value"] == expected and draft["calc"]["status"] == "ok"
+          and status == "verified" and final["action"] == "answer"
+          and set(final["cited"]) == ({"D03-2.1", tuition_key} if expected else {"D03-2.1"})
+          and ns["stated_final_amounts"](final["answer"], "refund") == {expected})
+
 for programme, plan_programme, tools, status in (
     ("B.Tech Civil", "B.Tech Civil", ("sparse", "table"), "not_found"),
     ("B.Tech Civil", "B.Tech CSE", ("sparse", "table"), "not_found"),
