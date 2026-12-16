@@ -848,6 +848,10 @@ def generate(q, evid, prior=(), feedback="", strict=False, calc=False):
     expr = as_str(r.get("calculation")) if calc and act == "answer" else ""; crec = None
     if expr.strip() == "0" or (re.search(r"\d", expr) and re.search(r"[-+*/%]", expr)):
         crec = call_tool("calculator", run_calculation, expr, q, evid)
+        if crec["status"] == "ok" and crec.get("withdrawal_refund"):
+            bare_amount = re.fullmatch(rf"(?:Rs\.?|INR|₹)?\s*({AMOUNT})\.?", ans, re.I)
+            if bare_amount and float(bare_amount[1].replace(",", "")) == crec["value"]:
+                ans = f"The tuition refund is Rs {bare_amount[1]}."
         if crec["status"] == "ok" and crec["value"] in rs_amounts(ans) and not shown_calculation(ans, crec):
             ans += f" [Calculated: {expr} = {crec['value']}]"
     return dict(answer=ans, cited=as_list(r.get("cited_ids")), action=act, calc=crec, execution_status="ok")

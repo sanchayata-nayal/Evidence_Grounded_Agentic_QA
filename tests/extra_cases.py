@@ -1131,7 +1131,7 @@ for day, finding, policy_present, expected in (
 
     draft, synthesis = controller_probe(
         query, [query], lambda rq: ("D03-2.1",) if policy_present else ("D03-1.1",),
-        read=refund_reader, answer=f"The tuition refund is Rs {expected}.",
+        read=refund_reader, answer=str(expected) if day == 10 else f"Rs {expected}",
         expression="150000 * 0.5" if day == 10 else "0",
     )
     trace = draft["trace"]
@@ -1158,6 +1158,22 @@ for day, finding, policy_present, expected in (
           and status == "verified" and final["action"] == "answer"
           and set(final["cited"]) == ({"D03-2.1", tuition_key} if expected else {"D03-2.1"})
           and ns["stated_final_amounts"](final["answer"], "refund") == {expected})
+
+for answer, expression in (("Rs 76000", "150000 * 0.5"), ("75000", "150000 * 0.9")):
+    def mismatched_refund_model(prompt, system):
+        if "CLAIMS:" in prompt:
+            return judge_links("CALC-1")(prompt, system)
+        if "atomic factual claims" in prompt:
+            return {}
+        return dict(action="answer", answer=answer, calculation=expression, cited_ids=[])
+
+    STUB["handler"] = mismatched_refund_model
+    draft = ns["generate"](Q_M1, [D31, mba_tuition], calc=True)
+    final, attempts, status = ns["verify_and_correct"](Q_M1, draft, [D31, mba_tuition])
+    check("R181", "M1 refund label", (answer, expression), "no label, verifier abstains",
+          (draft["answer"], final["action"], status),
+          draft["answer"] == answer and attempts[0]["status"] == "requested_fact_missing"
+          and final["action"] == "abstain")
 
 saved_table_tool = ns["TOOLS"]["table"]
 try:
