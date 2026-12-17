@@ -1,7 +1,7 @@
 {
   "run": {
-    "run_id": "group12_m1_demo_20261217_034704",
-    "started": "2026-12-17T03:47:06",
+    "run_id": "group12_m1_demo_20261217_041318",
+    "started": "2026-12-17T04:13:19",
     "backend": "hf",
     "model": "Qwen/Qwen2.5-1.5B-Instruct",
     "encoder": "sentence-transformers/all-MiniLM-L6-v2",
@@ -22,17 +22,69 @@
     "s0_setup.py": "562b15b25cfc52d8b089eda3ba31214e4b0b39ff5fb79a8407bfdc92a9cc8ba0",
     "s1_task1.py": "8e4ab6f33dad639fe1860b3825ca88db25c6ed1bf7edde3205f0ac2e2402a97c",
     "s2_task2.py": "935cf0402afd1f73912c694eb16e479991c4ad30d17df8fe4ed1fc6f1d610e1c",
-    "s3_task3.py": "62c1a39fa7ecb7e680a9608844088d035adc2439d3ab380627dfcd5c9134a1c0",
+    "s3_task3.py": "935206530af3c53f9c047aa3995de311ee0419e58e66b204af0ee7ff6750d9a4",
     "s4_task4.py": "6a4537364fdf91af457d6fcd97d3a0e87f8adbfbd7b137c1e4f3372215156100",
     "s5_task5.py": "4eb02d4120cfb9664fb5185a833714ff6eb0496a0e9c01ecf97e30aa8dc8041f"
   },
   "question": "An MBA student withdraws from the programme 10 days after the semester started. How much tuition fee will be refunded?",
   "result": {
     "draft": {
-      "answer": "The available NIT documents do not contain enough evidence to answer this question.",
-      "action": "abstain",
-      "cited": [],
-      "calc": null,
+      "answer": "The tuition refund is Rs 75000. [Calculated: 150000 * 0.5 = 75000]",
+      "action": "answer",
+      "cited": [
+        "D03-2.1"
+      ],
+      "calc": {
+        "expression": "150000 * 0.5",
+        "status": "ok",
+        "value": 75000,
+        "operands": [
+          150000,
+          0.5
+        ],
+        "sources": {
+          "150000": [
+            "T-FEE-MBA"
+          ],
+          "0.5": [
+            "D03-2.1"
+          ]
+        },
+        "readings": [
+          {
+            "operand": 150000,
+            "unit": {
+              "Rs": 1
+            },
+            "field": "tuition",
+            "source": "T-FEE-MBA"
+          },
+          {
+            "operand": 0.5,
+            "unit": {},
+            "field": "percent as fraction",
+            "source": "D03-2.1"
+          }
+        ],
+        "withdrawal_refund": {
+          "fee_source": "T-FEE-MBA",
+          "fee_amounts": {
+            "tuition": 150000
+          },
+          "policy_source": "D03-2.1",
+          "withdrawal_band": "first 14 days of the semester",
+          "rate_percent": 50.0,
+          "withdrawal_schedule": {
+            "cutoff_days": 14,
+            "rates": {
+              "before_start": 90.0,
+              "within_window": 50.0,
+              "after_window": 0
+            }
+          },
+          "total": 75000.0
+        }
+      },
       "execution_status": "ok"
     },
     "trace": {
@@ -114,82 +166,15 @@
               ]
             }
           ],
-          "evidence_sent_to_reader": [
+          "evidence_sent_to_reader": [],
+          "sub_answer": "",
+          "found": true,
+          "missing": "",
+          "finding_origin": "structured_table",
+          "finding": "T-FEE row MBA: tuition_per_semester_inr = 150000",
+          "finding_evidence_ids": [
             "T-FEE-MBA|tuition_per_semester_inr"
           ],
-          "sub_answer": "The MBA student will receive 50% refund of the tuition fee.",
-          "found": false,
-          "missing": "The exact numeric values and evidence IDs for the requested programme fields.",
-          "finding_origin": "reader",
-          "finding": "",
-          "finding_evidence_ids": [],
-          "required_lookup_ids": [
-            "T-FEE-MBA|tuition_per_semester_inr"
-          ],
-          "execution_status": "ok"
-        },
-        {
-          "cycle": 3,
-          "hop": 2,
-          "required": true,
-          "depends_on": 1,
-          "attempt": 2,
-          "subquestion": "Which programme values are needed from the table? An MBA student withdraws from the programme 10 days after the semester started. How much tuition fee will be refunded?",
-          "requirement": "table",
-          "retrieval_query": "Which programme values are needed from the table? An MBA student withdraws from the programme 10 days after the semester started. How much tuition fee will be refunded? On withdrawal within the first 14 days of the semester, 50% of the tuition fee is refunded. The exact numeric values and evidence IDs for the requested programme fields.",
-          "tools": [
-            {
-              "tool": "table",
-              "input": "Which programme values are needed from the table? An MBA student withdraws from the programme 10 days after the semester started. How much tuition fee will be refunded? On withdrawal within the first 14 days of the semester, 50% of the tuition fee is refunded. The exact numeric values and evidence IDs for the requested programme fields.",
-              "output": [
-                "T-FEE-MBA|tuition_per_semester_inr"
-              ],
-              "statuses": [
-                "ok"
-              ]
-            },
-            {
-              "tool": "sparse",
-              "input": "Which programme values are needed from the table? An MBA student withdraws from the programme 10 days after the semester started. How much tuition fee will be refunded? On withdrawal within the first 14 days of the semester, 50% of the tuition fee is refunded. The exact numeric values and evidence IDs for the requested programme fields.",
-              "output": [
-                "D03-2.1",
-                "D03-1.1",
-                "D02-2.1",
-                "T-CRED-MBA"
-              ],
-              "statuses": [
-                "ok"
-              ]
-            },
-            {
-              "tool": "dense",
-              "input": "Which programme values are needed from the table? An MBA student withdraws from the programme 10 days after the semester started. How much tuition fee will be refunded? On withdrawal within the first 14 days of the semester, 50% of the tuition fee is refunded. The exact numeric values and evidence IDs for the requested programme fields.",
-              "output": [
-                "T-FEE-MBA",
-                "D03-2.1",
-                "T-CRED-MBA",
-                "D03-5.1"
-              ],
-              "statuses": [
-                "ok"
-              ]
-            }
-          ],
-          "evidence_sent_to_reader": [
-            "T-FEE-MBA|tuition_per_semester_inr",
-            "D03-2.1",
-            "T-FEE-MBA",
-            "D03-1.1",
-            "D02-2.1",
-            "T-CRED-MBA",
-            "D03-5.1"
-          ],
-          "sub_answer": "The tuition fee for an MBA student who withdraws 10 days after the semester start would be refunded at 50%. This can be seen from the T-FEE-MBA row where the tuition per semester is listed as Rs 150000.",
-          "found": false,
-          "missing": "The exact numeric values and evidence IDs for the requested programme fields.",
-          "finding_origin": "reader",
-          "finding": "",
-          "finding_evidence_ids": [],
           "required_lookup_ids": [
             "T-FEE-MBA|tuition_per_semester_inr"
           ],
@@ -225,14 +210,26 @@
             "table"
           ],
           "requirement": "table",
-          "found": false,
-          "finding": "",
-          "attempts": 2,
-          "evidence_ids": []
+          "found": true,
+          "finding": "T-FEE row MBA: tuition_per_semester_inr = 150000",
+          "attempts": 1,
+          "evidence_ids": [
+            "T-FEE-MBA|tuition_per_semester_inr"
+          ]
         }
       ],
-      "generator_evidence": [],
-      "generator_findings": [],
+      "generator_evidence": [
+        "D03-2.1",
+        "T-FEE-MBA|tuition_per_semester_inr",
+        "D03-1.1",
+        "T-FEE-MBA",
+        "D03-4.1",
+        "T-CRED-MBA"
+      ],
+      "generator_findings": [
+        "On withdrawal within the first 14 days of the semester, 50% of the tuition fee is refunded.",
+        "T-FEE row MBA: tuition_per_semester_inr = 150000"
+      ],
       "plan": {
         "qtype": "multihop",
         "tools": [
@@ -257,9 +254,8 @@
           ]
         ]
       },
-      "iterations": 3,
-      "stop_reason": "dependency_unresolved",
-      "unresolved_hop": 2
+      "iterations": 2,
+      "stop_reason": "plan_complete"
     },
     "evidence": [
       {
@@ -342,77 +338,785 @@
         "score": 6.236438099690575,
         "field": "",
         "status": "ok"
-      },
-      {
-        "chunk_id": "D02-2.1",
-        "doc_id": "D02",
-        "doc_title": "Examination Policy",
-        "version": "2.1",
-        "date": "2024-08-01",
-        "section": "2.1",
-        "section_title": "Re-evaluation",
-        "text": "A student may apply for re-evaluation of an end-semester answer script within 7 calendar days of the publication of results. The re-evaluation fee is Rs 1000 per course. If the marks change, the fee is refunded.",
-        "n_words": 36,
-        "score": 13.22901004097984,
-        "field": "",
-        "status": "ok"
-      },
-      {
-        "chunk_id": "D03-5.1",
-        "doc_id": "D03",
-        "doc_title": "Fee and Refund Policy",
-        "version": "1.4",
-        "date": "2024-06-15",
-        "section": "5.1",
-        "section_title": "Fee schedule",
-        "text": "Tuition, hostel and caution deposit amounts for each programme are given in the fee schedule table (fee_schedule.csv) maintained by the Accounts Office.",
-        "n_words": 22,
-        "score": 0.5772477388381958,
-        "field": "",
-        "status": "ok"
       }
     ],
     "log": [
       {
         "attempt": 0,
-        "answer": "The available NIT documents do not contain enough evidence to answer this question.",
-        "action": "abstain",
-        "calc": null,
-        "status": "not_applicable",
-        "extraction": "n/a",
-        "claims_source": "none",
-        "note": "No policy statement was present in the reply.",
-        "support_status": "no_material_claims",
-        "verdicts": [],
-        "evidence_ids": [],
+        "answer": "The tuition refund is Rs 75000. [Calculated: 150000 * 0.5 = 75000]",
+        "action": "answer",
+        "calc": {
+          "expression": "150000 * 0.5",
+          "status": "ok",
+          "value": 75000,
+          "operands": [
+            150000,
+            0.5
+          ],
+          "sources": {
+            "150000": [
+              "T-FEE-MBA"
+            ],
+            "0.5": [
+              "D03-2.1"
+            ]
+          },
+          "readings": [
+            {
+              "operand": 150000,
+              "unit": {
+                "Rs": 1
+              },
+              "field": "tuition",
+              "source": "T-FEE-MBA"
+            },
+            {
+              "operand": 0.5,
+              "unit": {},
+              "field": "percent as fraction",
+              "source": "D03-2.1"
+            }
+          ],
+          "withdrawal_refund": {
+            "fee_source": "T-FEE-MBA",
+            "fee_amounts": {
+              "tuition": 150000
+            },
+            "policy_source": "D03-2.1",
+            "withdrawal_band": "first 14 days of the semester",
+            "rate_percent": 50.0,
+            "withdrawal_schedule": {
+              "cutoff_days": 14,
+              "rates": {
+                "before_start": 90.0,
+                "within_window": 50.0,
+                "after_window": 0
+              }
+            },
+            "total": 75000.0
+          }
+        },
+        "status": "unverified",
+        "extraction": "ok",
+        "claims_source": "literal_units (llm_incomplete)",
+        "note": "The verifier checked the original wording because extraction missed or changed text.",
+        "support_status": "unsupported",
+        "verdicts": [
+          {
+            "claim_id": 0,
+            "claim": "The tuition refund is Rs 75000.",
+            "verdict": "not_established",
+            "evidence_id": "T-FEE-MBA|tuition_per_semester_inr",
+            "evidence_ids": [
+              "T-FEE-MBA|tuition_per_semester_inr",
+              "T-FEE-MBA|caution_deposit_inr"
+            ],
+            "note": "the cited table record concerns a different programme, field or period",
+            "question_premises": [],
+            "number_sources": [],
+            "support_scope": "unestablished",
+            "evidence_origins": {
+              "T-FEE-MBA|tuition_per_semester_inr": "original_context",
+              "T-FEE-MBA|caution_deposit_inr": "original_context"
+            },
+            "assessment_stage": "supplemental",
+            "execution_status": "ok",
+            "answers_amount": false
+          },
+          {
+            "claim_id": 1,
+            "claim": "The calculation 150000 * 0.5 gives Rs 75000.",
+            "verdict": "not_established",
+            "evidence_id": "T-FEE-MBA|tuition_per_semester_inr",
+            "evidence_ids": [
+              "T-FEE-MBA|tuition_per_semester_inr",
+              "T-FEE-MBA|caution_deposit_inr"
+            ],
+            "note": "the cited table record concerns a different programme, field or period",
+            "question_premises": [],
+            "number_sources": [],
+            "support_scope": "unestablished",
+            "evidence_origins": {
+              "T-FEE-MBA|tuition_per_semester_inr": "original_context",
+              "T-FEE-MBA|caution_deposit_inr": "original_context"
+            },
+            "assessment_stage": "supplemental",
+            "execution_status": "ok",
+            "answers_amount": false
+          }
+        ],
+        "evidence_ids": [
+          "D03-2.1",
+          "T-FEE-MBA|tuition_per_semester_inr",
+          "D03-1.1",
+          "T-FEE-MBA|hostel_fee_per_semester_inr",
+          "T-FEE-MBA|mess_per_month_inr",
+          "T-FEE-MBA|caution_deposit_inr",
+          "D03-4.1",
+          "T-CRED-MBA|total_credits",
+          "T-CRED-MBA|duration_semesters",
+          "T-CRED-MBA|max_duration_semesters",
+          "D03-5.1",
+          "T-FEE-B.Tech Mechanical|tuition_per_semester_inr",
+          "T-FEE-B.Tech Mechanical|hostel_fee_per_semester_inr",
+          "T-FEE-B.Tech Mechanical|mess_per_month_inr",
+          "T-FEE-B.Tech Mechanical|caution_deposit_inr",
+          "CALC-1"
+        ],
         "execution_status": "ok",
-        "generation_evidence_ids": [],
-        "supplemental_evidence_ids": [],
+        "generation_evidence_ids": [
+          "D03-2.1",
+          "T-FEE-MBA|tuition_per_semester_inr",
+          "D03-1.1",
+          "T-FEE-MBA",
+          "D03-4.1",
+          "T-CRED-MBA"
+        ],
+        "supplemental_evidence_ids": [
+          "D03-5.1",
+          "T-FEE-B.Tech Mechanical|tuition_per_semester_inr",
+          "T-FEE-B.Tech Mechanical|hostel_fee_per_semester_inr",
+          "T-FEE-B.Tech Mechanical|mess_per_month_inr",
+          "T-FEE-B.Tech Mechanical|caution_deposit_inr"
+        ],
         "original_context": {
-          "status": "no_material_claims",
+          "status": "unsupported",
           "supported": 0,
-          "assessed": 0,
-          "evidence_ids": [],
-          "verdicts": []
+          "assessed": 2,
+          "evidence_ids": [
+            "D03-2.1",
+            "T-FEE-MBA|tuition_per_semester_inr",
+            "D03-1.1",
+            "T-FEE-MBA",
+            "D03-4.1",
+            "T-CRED-MBA"
+          ],
+          "verdicts": [
+            {
+              "claim_id": 0,
+              "claim": "The tuition refund is Rs 75000.",
+              "verdict": "not_established",
+              "evidence_id": "T-FEE-MBA|tuition_per_semester_inr",
+              "evidence_ids": [
+                "T-FEE-MBA|tuition_per_semester_inr",
+                "D03-2.1"
+              ],
+              "note": "'Rs 75000' is not supported for the stated rule, field, unit or timing",
+              "question_premises": [],
+              "number_sources": [],
+              "support_scope": "unestablished",
+              "evidence_origins": {
+                "T-FEE-MBA|tuition_per_semester_inr": "original_context",
+                "D03-2.1": "original_context"
+              },
+              "assessment_stage": "original",
+              "execution_status": "ok",
+              "answers_amount": false
+            },
+            {
+              "claim_id": 1,
+              "claim": "The calculation 150000 * 0.5 gives Rs 75000.",
+              "verdict": "not_established",
+              "evidence_id": "T-FEE-MBA|tuition_per_semester_inr",
+              "evidence_ids": [
+                "T-FEE-MBA|tuition_per_semester_inr",
+                "D03-2.1"
+              ],
+              "note": "'0.5' is not supported for the stated rule, field, unit or timing",
+              "question_premises": [],
+              "number_sources": [
+                {
+                  "value": 150000.0,
+                  "unit": "number",
+                  "source": "T-FEE-MBA|tuition_per_semester_inr"
+                }
+              ],
+              "support_scope": "unestablished",
+              "evidence_origins": {
+                "T-FEE-MBA|tuition_per_semester_inr": "original_context",
+                "D03-2.1": "original_context"
+              },
+              "assessment_stage": "original",
+              "execution_status": "ok",
+              "answers_amount": false
+            }
+          ],
+          "execution_status": "ok",
+          "judge_evidence_ids": [
+            "D03-2.1",
+            "T-FEE-MBA|tuition_per_semester_inr",
+            "D03-1.1",
+            "T-FEE-MBA|hostel_fee_per_semester_inr",
+            "T-FEE-MBA|mess_per_month_inr",
+            "T-FEE-MBA|caution_deposit_inr",
+            "D03-4.1",
+            "T-CRED-MBA|total_credits",
+            "T-CRED-MBA|duration_semesters",
+            "T-CRED-MBA|max_duration_semesters"
+          ]
         },
         "missing_parts": [],
-        "requested_citations": [],
+        "requested_citations": [
+          "D03-2.1"
+        ],
         "correction_searches": [],
         "feedback": "",
         "rejected_clarification": null,
-        "selected": true,
-        "emitted_citations": []
+        "selected": false
+      },
+      {
+        "attempt": 1,
+        "answer": "The tuition refund is Rs 75000. [Calculated: 150000 * 0.5 = 75000]",
+        "action": "answer",
+        "calc": {
+          "expression": "150000 * 0.5",
+          "status": "ok",
+          "value": 75000,
+          "operands": [
+            150000,
+            0.5
+          ],
+          "sources": {
+            "150000": [
+              "T-FEE-MBA"
+            ],
+            "0.5": [
+              "D03-2.1"
+            ]
+          },
+          "readings": [
+            {
+              "operand": 150000,
+              "unit": {
+                "Rs": 1
+              },
+              "field": "tuition",
+              "source": "T-FEE-MBA"
+            },
+            {
+              "operand": 0.5,
+              "unit": {},
+              "field": "percent as fraction",
+              "source": "D03-2.1"
+            }
+          ],
+          "withdrawal_refund": {
+            "fee_source": "T-FEE-MBA",
+            "fee_amounts": {
+              "tuition": 150000
+            },
+            "policy_source": "D03-2.1",
+            "withdrawal_band": "first 14 days of the semester",
+            "rate_percent": 50.0,
+            "withdrawal_schedule": {
+              "cutoff_days": 14,
+              "rates": {
+                "before_start": 90.0,
+                "within_window": 50.0,
+                "after_window": 0
+              }
+            },
+            "total": 75000.0
+          }
+        },
+        "status": "unverified",
+        "extraction": "ok",
+        "claims_source": "literal_units (llm_incomplete)",
+        "note": "The verifier checked the original wording because extraction missed or changed text.",
+        "support_status": "unsupported",
+        "verdicts": [
+          {
+            "claim_id": 0,
+            "claim": "The tuition refund is Rs 75000.",
+            "verdict": "not_established",
+            "evidence_id": "T-FEE-MBA|tuition_per_semester_inr",
+            "evidence_ids": [
+              "T-FEE-MBA|tuition_per_semester_inr",
+              "T-FEE-MBA|caution_deposit_inr"
+            ],
+            "note": "the cited table record concerns a different programme, field or period",
+            "question_premises": [],
+            "number_sources": [],
+            "support_scope": "unestablished",
+            "evidence_origins": {
+              "T-FEE-MBA|tuition_per_semester_inr": "original_context",
+              "T-FEE-MBA|caution_deposit_inr": "original_context"
+            },
+            "assessment_stage": "supplemental",
+            "execution_status": "ok",
+            "answers_amount": false
+          },
+          {
+            "claim_id": 1,
+            "claim": "The calculation 150000 * 0.5 gives Rs 75000.",
+            "verdict": "not_established",
+            "evidence_id": "T-FEE-MBA|tuition_per_semester_inr",
+            "evidence_ids": [
+              "T-FEE-MBA|tuition_per_semester_inr",
+              "T-FEE-MBA|caution_deposit_inr"
+            ],
+            "note": "the cited table record concerns a different programme, field or period",
+            "question_premises": [],
+            "number_sources": [],
+            "support_scope": "unestablished",
+            "evidence_origins": {
+              "T-FEE-MBA|tuition_per_semester_inr": "original_context",
+              "T-FEE-MBA|caution_deposit_inr": "original_context"
+            },
+            "assessment_stage": "supplemental",
+            "execution_status": "ok",
+            "answers_amount": false
+          }
+        ],
+        "evidence_ids": [
+          "D03-5.1",
+          "T-FEE-B.Tech Mechanical|tuition_per_semester_inr",
+          "T-FEE-B.Tech Mechanical|hostel_fee_per_semester_inr",
+          "T-FEE-B.Tech Mechanical|mess_per_month_inr",
+          "T-FEE-B.Tech Mechanical|caution_deposit_inr",
+          "D03-2.1",
+          "T-FEE-MBA|tuition_per_semester_inr",
+          "T-FEE-MBA|hostel_fee_per_semester_inr",
+          "T-FEE-MBA|mess_per_month_inr",
+          "T-FEE-MBA|caution_deposit_inr",
+          "D03-3.1",
+          "T-FEE-M.Tech|tuition_per_semester_inr",
+          "T-FEE-M.Tech|hostel_fee_per_semester_inr",
+          "T-FEE-M.Tech|mess_per_month_inr",
+          "T-FEE-M.Tech|caution_deposit_inr",
+          "D03-1.1",
+          "D03-4.1",
+          "T-CRED-MBA|total_credits",
+          "T-CRED-MBA|duration_semesters",
+          "T-CRED-MBA|max_duration_semesters",
+          "CALC-1"
+        ],
+        "execution_status": "ok",
+        "generation_evidence_ids": [
+          "D03-5.1",
+          "T-FEE-B.Tech Mechanical",
+          "D03-2.1",
+          "T-FEE-MBA|tuition_per_semester_inr",
+          "T-FEE-MBA",
+          "D03-3.1",
+          "T-FEE-M.Tech",
+          "D03-1.1",
+          "D03-4.1",
+          "T-CRED-MBA"
+        ],
+        "supplemental_evidence_ids": [],
+        "original_context": {
+          "status": "unsupported",
+          "supported": 0,
+          "assessed": 2,
+          "evidence_ids": [
+            "D03-5.1",
+            "T-FEE-B.Tech Mechanical",
+            "D03-2.1",
+            "T-FEE-MBA|tuition_per_semester_inr",
+            "T-FEE-MBA",
+            "D03-3.1",
+            "T-FEE-M.Tech",
+            "D03-1.1",
+            "D03-4.1",
+            "T-CRED-MBA"
+          ],
+          "verdicts": [
+            {
+              "claim_id": 0,
+              "claim": "The tuition refund is Rs 75000.",
+              "verdict": "not_established",
+              "evidence_id": "T-FEE-MBA|tuition_per_semester_inr",
+              "evidence_ids": [
+                "T-FEE-MBA|tuition_per_semester_inr",
+                "T-FEE-MBA|caution_deposit_inr"
+              ],
+              "note": "the cited table record concerns a different programme, field or period",
+              "question_premises": [],
+              "number_sources": [],
+              "support_scope": "unestablished",
+              "evidence_origins": {
+                "T-FEE-MBA|tuition_per_semester_inr": "original_context",
+                "T-FEE-MBA|caution_deposit_inr": "original_context"
+              },
+              "assessment_stage": "original",
+              "execution_status": "ok",
+              "answers_amount": false
+            },
+            {
+              "claim_id": 1,
+              "claim": "The calculation 150000 * 0.5 gives Rs 75000.",
+              "verdict": "not_established",
+              "evidence_id": "",
+              "evidence_ids": [],
+              "note": "a supporting ID does not resolve to an exact record given to the judge",
+              "question_premises": [],
+              "number_sources": [],
+              "support_scope": "unestablished",
+              "evidence_origins": {},
+              "assessment_stage": "original",
+              "execution_status": "ok",
+              "answers_amount": false
+            }
+          ],
+          "execution_status": "ok",
+          "judge_evidence_ids": [
+            "D03-5.1",
+            "T-FEE-B.Tech Mechanical|tuition_per_semester_inr",
+            "T-FEE-B.Tech Mechanical|hostel_fee_per_semester_inr",
+            "T-FEE-B.Tech Mechanical|mess_per_month_inr",
+            "T-FEE-B.Tech Mechanical|caution_deposit_inr",
+            "D03-2.1",
+            "T-FEE-MBA|tuition_per_semester_inr",
+            "T-FEE-MBA|hostel_fee_per_semester_inr",
+            "T-FEE-MBA|mess_per_month_inr",
+            "T-FEE-MBA|caution_deposit_inr",
+            "D03-3.1",
+            "T-FEE-M.Tech|tuition_per_semester_inr",
+            "T-FEE-M.Tech|hostel_fee_per_semester_inr",
+            "T-FEE-M.Tech|mess_per_month_inr",
+            "T-FEE-M.Tech|caution_deposit_inr",
+            "D03-1.1",
+            "D03-4.1",
+            "T-CRED-MBA|total_credits",
+            "T-CRED-MBA|duration_semesters",
+            "T-CRED-MBA|max_duration_semesters"
+          ]
+        },
+        "missing_parts": [],
+        "requested_citations": [
+          "T-FEE-MBA"
+        ],
+        "correction_searches": [
+          {
+            "query": "The tuition refund is Rs 75000.",
+            "retrieved_ids": [
+              "D03-2.1",
+              "D03-5.1",
+              "D03-3.1"
+            ],
+            "included_ids": [
+              "D03-2.1",
+              "D03-5.1",
+              "D03-3.1"
+            ]
+          },
+          {
+            "query": "The calculation 150000 * 0.5 gives Rs 75000.",
+            "retrieved_ids": [
+              "T-FEE-MBA",
+              "T-FEE-B.Tech Mechanical",
+              "T-FEE-M.Tech"
+            ],
+            "included_ids": [
+              "T-FEE-MBA",
+              "T-FEE-B.Tech Mechanical",
+              "T-FEE-M.Tech"
+            ]
+          }
+        ],
+        "feedback": "VERIFIER FEEDBACK: Remove or repair these unverified claims: The tuition refund is Rs 75000. | The calculation 150000 * 0.5 gives Rs 75000.\nRewrite the answer using only the evidence, or abstain.\n",
+        "rejected_clarification": null,
+        "selected": false
+      },
+      {
+        "attempt": 2,
+        "answer": "The tuition refund is Rs 75000. [Calculated: 150000 * 0.5 = 75000]",
+        "action": "answer",
+        "calc": {
+          "expression": "150000 * 0.5",
+          "status": "ok",
+          "value": 75000,
+          "operands": [
+            150000,
+            0.5
+          ],
+          "sources": {
+            "150000": [
+              "T-FEE-MBA"
+            ],
+            "0.5": [
+              "D03-2.1"
+            ]
+          },
+          "readings": [
+            {
+              "operand": 150000,
+              "unit": {
+                "Rs": 1
+              },
+              "field": "tuition",
+              "source": "T-FEE-MBA"
+            },
+            {
+              "operand": 0.5,
+              "unit": {},
+              "field": "percent as fraction",
+              "source": "D03-2.1"
+            }
+          ],
+          "withdrawal_refund": {
+            "fee_source": "T-FEE-MBA",
+            "fee_amounts": {
+              "tuition": 150000
+            },
+            "policy_source": "D03-2.1",
+            "withdrawal_band": "first 14 days of the semester",
+            "rate_percent": 50.0,
+            "withdrawal_schedule": {
+              "cutoff_days": 14,
+              "rates": {
+                "before_start": 90.0,
+                "within_window": 50.0,
+                "after_window": 0
+              }
+            },
+            "total": 75000.0
+          }
+        },
+        "status": "unverified",
+        "extraction": "ok",
+        "claims_source": "literal_units (llm_incomplete)",
+        "note": "The verifier checked the original wording because extraction missed or changed text.",
+        "support_status": "unsupported",
+        "verdicts": [
+          {
+            "claim_id": 0,
+            "claim": "The tuition refund is Rs 75000.",
+            "verdict": "not_established",
+            "evidence_id": "T-FEE-MBA|tuition_per_semester_inr",
+            "evidence_ids": [
+              "T-FEE-MBA|tuition_per_semester_inr",
+              "T-FEE-MBA|caution_deposit_inr"
+            ],
+            "note": "the cited table record concerns a different programme, field or period",
+            "question_premises": [],
+            "number_sources": [],
+            "support_scope": "unestablished",
+            "evidence_origins": {
+              "T-FEE-MBA|tuition_per_semester_inr": "original_context",
+              "T-FEE-MBA|caution_deposit_inr": "original_context"
+            },
+            "assessment_stage": "supplemental",
+            "execution_status": "ok",
+            "answers_amount": false
+          },
+          {
+            "claim_id": 1,
+            "claim": "The calculation 150000 * 0.5 gives Rs 75000.",
+            "verdict": "not_established",
+            "evidence_id": "T-FEE-MBA|tuition_per_semester_inr",
+            "evidence_ids": [
+              "T-FEE-MBA|tuition_per_semester_inr",
+              "T-FEE-MBA|caution_deposit_inr"
+            ],
+            "note": "the cited table record concerns a different programme, field or period",
+            "question_premises": [],
+            "number_sources": [],
+            "support_scope": "unestablished",
+            "evidence_origins": {
+              "T-FEE-MBA|tuition_per_semester_inr": "original_context",
+              "T-FEE-MBA|caution_deposit_inr": "original_context"
+            },
+            "assessment_stage": "supplemental",
+            "execution_status": "ok",
+            "answers_amount": false
+          }
+        ],
+        "evidence_ids": [
+          "D03-5.1",
+          "T-FEE-B.Tech Mechanical|tuition_per_semester_inr",
+          "T-FEE-B.Tech Mechanical|hostel_fee_per_semester_inr",
+          "T-FEE-B.Tech Mechanical|mess_per_month_inr",
+          "T-FEE-B.Tech Mechanical|caution_deposit_inr",
+          "D03-2.1",
+          "T-FEE-MBA|tuition_per_semester_inr",
+          "T-FEE-MBA|hostel_fee_per_semester_inr",
+          "T-FEE-MBA|mess_per_month_inr",
+          "T-FEE-MBA|caution_deposit_inr",
+          "D03-3.1",
+          "T-FEE-M.Tech|tuition_per_semester_inr",
+          "T-FEE-M.Tech|hostel_fee_per_semester_inr",
+          "T-FEE-M.Tech|mess_per_month_inr",
+          "T-FEE-M.Tech|caution_deposit_inr",
+          "D03-1.1",
+          "D03-4.1",
+          "T-CRED-MBA|total_credits",
+          "T-CRED-MBA|duration_semesters",
+          "T-CRED-MBA|max_duration_semesters",
+          "CALC-1"
+        ],
+        "execution_status": "ok",
+        "generation_evidence_ids": [
+          "D03-5.1",
+          "T-FEE-B.Tech Mechanical",
+          "D03-2.1",
+          "T-FEE-MBA|tuition_per_semester_inr",
+          "T-FEE-MBA",
+          "D03-3.1",
+          "T-FEE-M.Tech",
+          "D03-1.1",
+          "D03-4.1",
+          "T-CRED-MBA"
+        ],
+        "supplemental_evidence_ids": [],
+        "original_context": {
+          "status": "unsupported",
+          "supported": 0,
+          "assessed": 2,
+          "evidence_ids": [
+            "D03-5.1",
+            "T-FEE-B.Tech Mechanical",
+            "D03-2.1",
+            "T-FEE-MBA|tuition_per_semester_inr",
+            "T-FEE-MBA",
+            "D03-3.1",
+            "T-FEE-M.Tech",
+            "D03-1.1",
+            "D03-4.1",
+            "T-CRED-MBA"
+          ],
+          "verdicts": [
+            {
+              "claim_id": 0,
+              "claim": "The tuition refund is Rs 75000.",
+              "verdict": "not_established",
+              "evidence_id": "T-FEE-MBA|tuition_per_semester_inr",
+              "evidence_ids": [
+                "T-FEE-MBA|tuition_per_semester_inr",
+                "T-FEE-MBA|caution_deposit_inr"
+              ],
+              "note": "the cited table record concerns a different programme, field or period",
+              "question_premises": [],
+              "number_sources": [],
+              "support_scope": "unestablished",
+              "evidence_origins": {
+                "T-FEE-MBA|tuition_per_semester_inr": "original_context",
+                "T-FEE-MBA|caution_deposit_inr": "original_context"
+              },
+              "assessment_stage": "original",
+              "execution_status": "ok",
+              "answers_amount": false
+            },
+            {
+              "claim_id": 1,
+              "claim": "The calculation 150000 * 0.5 gives Rs 75000.",
+              "verdict": "not_established",
+              "evidence_id": "",
+              "evidence_ids": [],
+              "note": "a supporting ID does not resolve to an exact record given to the judge",
+              "question_premises": [],
+              "number_sources": [],
+              "support_scope": "unestablished",
+              "evidence_origins": {},
+              "assessment_stage": "original",
+              "execution_status": "ok",
+              "answers_amount": false
+            }
+          ],
+          "execution_status": "ok",
+          "judge_evidence_ids": [
+            "D03-5.1",
+            "T-FEE-B.Tech Mechanical|tuition_per_semester_inr",
+            "T-FEE-B.Tech Mechanical|hostel_fee_per_semester_inr",
+            "T-FEE-B.Tech Mechanical|mess_per_month_inr",
+            "T-FEE-B.Tech Mechanical|caution_deposit_inr",
+            "D03-2.1",
+            "T-FEE-MBA|tuition_per_semester_inr",
+            "T-FEE-MBA|hostel_fee_per_semester_inr",
+            "T-FEE-MBA|mess_per_month_inr",
+            "T-FEE-MBA|caution_deposit_inr",
+            "D03-3.1",
+            "T-FEE-M.Tech|tuition_per_semester_inr",
+            "T-FEE-M.Tech|hostel_fee_per_semester_inr",
+            "T-FEE-M.Tech|mess_per_month_inr",
+            "T-FEE-M.Tech|caution_deposit_inr",
+            "D03-1.1",
+            "D03-4.1",
+            "T-CRED-MBA|total_credits",
+            "T-CRED-MBA|duration_semesters",
+            "T-CRED-MBA|max_duration_semesters"
+          ]
+        },
+        "missing_parts": [],
+        "requested_citations": [
+          "T-FEE-MBA"
+        ],
+        "correction_searches": [],
+        "feedback": "Previous attempts contained unverifiable claims or were incomplete. Remove or repair these unverified claims: The tuition refund is Rs 75000. | The calculation 150000 * 0.5 gives Rs 75000.\nRewrite the answer using only the evidence, or abstain.\n",
+        "rejected_clarification": null,
+        "selected": false
+      },
+      {
+        "attempt": "final_fallback",
+        "answer": "I could not verify an answer to this question from the NIT documents, so I am abstaining.",
+        "action": "abstain",
+        "calc": null,
+        "status": "fallback",
+        "extraction": "n/a",
+        "claims_source": "none",
+        "note": "the answer remained unsupported or incomplete",
+        "support_status": "no_material_claims",
+        "verdicts": [],
+        "discarded_verdicts": [
+          {
+            "claim_id": 0,
+            "claim": "The tuition refund is Rs 75000.",
+            "verdict": "not_established",
+            "evidence_id": "T-FEE-MBA|tuition_per_semester_inr",
+            "evidence_ids": [
+              "T-FEE-MBA|tuition_per_semester_inr",
+              "T-FEE-MBA|caution_deposit_inr"
+            ],
+            "note": "the cited table record concerns a different programme, field or period",
+            "question_premises": [],
+            "number_sources": [],
+            "support_scope": "unestablished",
+            "evidence_origins": {
+              "T-FEE-MBA|tuition_per_semester_inr": "original_context",
+              "T-FEE-MBA|caution_deposit_inr": "original_context"
+            },
+            "assessment_stage": "supplemental",
+            "execution_status": "ok",
+            "answers_amount": false
+          },
+          {
+            "claim_id": 1,
+            "claim": "The calculation 150000 * 0.5 gives Rs 75000.",
+            "verdict": "not_established",
+            "evidence_id": "T-FEE-MBA|tuition_per_semester_inr",
+            "evidence_ids": [
+              "T-FEE-MBA|tuition_per_semester_inr",
+              "T-FEE-MBA|caution_deposit_inr"
+            ],
+            "note": "the cited table record concerns a different programme, field or period",
+            "question_premises": [],
+            "number_sources": [],
+            "support_scope": "unestablished",
+            "evidence_origins": {
+              "T-FEE-MBA|tuition_per_semester_inr": "original_context",
+              "T-FEE-MBA|caution_deposit_inr": "original_context"
+            },
+            "assessment_stage": "supplemental",
+            "execution_status": "ok",
+            "answers_amount": false
+          }
+        ],
+        "evidence_ids": [],
+        "missing_parts": [],
+        "emitted_citations": [],
+        "selected": true
       }
     ],
-    "status": "not_applicable",
-    "answer": "The available NIT documents do not contain enough evidence to answer this question.",
+    "status": "fallback",
+    "answer": "I could not verify an answer to this question from the NIT documents, so I am abstaining.",
     "action": "abstain",
     "cited": [],
     "calc": null,
     "execution_status": "ok",
-    "latency": 32.60846557900004,
-    "tools": 6,
-    "llm_calls": 4,
+    "latency": 81.4831571499999,
+    "tools": 22,
+    "llm_calls": 14,
     "tool_log": [
       [
         "agent",
@@ -428,24 +1132,88 @@
       ],
       [
         "agent",
-        "table"
+        "calculator"
       ],
       [
-        "agent",
+        "verify",
         "sparse"
       ],
       [
-        "agent",
+        "verify",
+        "dense"
+      ],
+      [
+        "verify",
+        "sparse"
+      ],
+      [
+        "verify",
+        "dense"
+      ],
+      [
+        "correction",
+        "sparse"
+      ],
+      [
+        "correction",
+        "dense"
+      ],
+      [
+        "correction",
+        "sparse"
+      ],
+      [
+        "correction",
+        "dense"
+      ],
+      [
+        "correction",
+        "calculator"
+      ],
+      [
+        "verify",
+        "sparse"
+      ],
+      [
+        "verify",
+        "dense"
+      ],
+      [
+        "verify",
+        "sparse"
+      ],
+      [
+        "verify",
+        "dense"
+      ],
+      [
+        "correction",
+        "calculator"
+      ],
+      [
+        "verify",
+        "sparse"
+      ],
+      [
+        "verify",
+        "dense"
+      ],
+      [
+        "verify",
+        "sparse"
+      ],
+      [
+        "verify",
         "dense"
       ]
     ],
-    "cache_hits": 0,
+    "cache_hits": 4,
     "cache_resumed": 0,
     "cache_replayed": 0,
     "draft_cost": {
-      "latency": 32.60795764799991,
-      "tools": 6,
-      "llm_calls": 4,
+      "latency": 15.469878271000198,
+      "tools": 4,
+      "llm_calls": 3,
       "tool_log": [
         [
           "agent",
@@ -461,25 +1229,17 @@
         ],
         [
           "agent",
-          "table"
-        ],
-        [
-          "agent",
-          "sparse"
-        ],
-        [
-          "agent",
-          "dense"
+          "calculator"
         ]
       ],
       "cache_hits": 0,
       "cache_resumed": 0,
       "cache_replayed": 0
     },
-    "t_draft": 32.60795764799991,
-    "tools_draft": 6,
-    "calls_draft": 4,
-    "n_corrections": 0,
+    "t_draft": 15.469878271000198,
+    "tools_draft": 4,
+    "calls_draft": 3,
+    "n_corrections": 2,
     "stages_draft": {
       "agent": [
         "dense",
@@ -492,17 +1252,195 @@
         "dense",
         "sparse",
         "table"
+      ],
+      "verify": [
+        "dense",
+        "sparse"
+      ],
+      "correction": [
+        "dense",
+        "sparse"
       ]
     },
-    "first_verdicts": [],
+    "first_verdicts": [
+      {
+        "claim_id": 0,
+        "claim": "The tuition refund is Rs 75000.",
+        "verdict": "not_established",
+        "evidence_id": "T-FEE-MBA|tuition_per_semester_inr",
+        "evidence_ids": [
+          "T-FEE-MBA|tuition_per_semester_inr",
+          "T-FEE-MBA|caution_deposit_inr"
+        ],
+        "note": "the cited table record concerns a different programme, field or period",
+        "question_premises": [],
+        "number_sources": [],
+        "support_scope": "unestablished",
+        "evidence_origins": {
+          "T-FEE-MBA|tuition_per_semester_inr": "original_context",
+          "T-FEE-MBA|caution_deposit_inr": "original_context"
+        },
+        "assessment_stage": "supplemental",
+        "execution_status": "ok",
+        "answers_amount": false
+      },
+      {
+        "claim_id": 1,
+        "claim": "The calculation 150000 * 0.5 gives Rs 75000.",
+        "verdict": "not_established",
+        "evidence_id": "T-FEE-MBA|tuition_per_semester_inr",
+        "evidence_ids": [
+          "T-FEE-MBA|tuition_per_semester_inr",
+          "T-FEE-MBA|caution_deposit_inr"
+        ],
+        "note": "the cited table record concerns a different programme, field or period",
+        "question_premises": [],
+        "number_sources": [],
+        "support_scope": "unestablished",
+        "evidence_origins": {
+          "T-FEE-MBA|tuition_per_semester_inr": "original_context",
+          "T-FEE-MBA|caution_deposit_inr": "original_context"
+        },
+        "assessment_stage": "supplemental",
+        "execution_status": "ok",
+        "answers_amount": false
+      }
+    ],
     "final_verdicts": [],
-    "discarded_verdicts": [],
-    "draft_support_status": "no_material_claims",
+    "discarded_verdicts": [
+      {
+        "claim_id": 0,
+        "claim": "The tuition refund is Rs 75000.",
+        "verdict": "not_established",
+        "evidence_id": "T-FEE-MBA|tuition_per_semester_inr",
+        "evidence_ids": [
+          "T-FEE-MBA|tuition_per_semester_inr",
+          "T-FEE-MBA|caution_deposit_inr"
+        ],
+        "note": "the cited table record concerns a different programme, field or period",
+        "question_premises": [],
+        "number_sources": [],
+        "support_scope": "unestablished",
+        "evidence_origins": {
+          "T-FEE-MBA|tuition_per_semester_inr": "original_context",
+          "T-FEE-MBA|caution_deposit_inr": "original_context"
+        },
+        "assessment_stage": "supplemental",
+        "execution_status": "ok",
+        "answers_amount": false
+      },
+      {
+        "claim_id": 1,
+        "claim": "The calculation 150000 * 0.5 gives Rs 75000.",
+        "verdict": "not_established",
+        "evidence_id": "T-FEE-MBA|tuition_per_semester_inr",
+        "evidence_ids": [
+          "T-FEE-MBA|tuition_per_semester_inr",
+          "T-FEE-MBA|caution_deposit_inr"
+        ],
+        "note": "the cited table record concerns a different programme, field or period",
+        "question_premises": [],
+        "number_sources": [],
+        "support_scope": "unestablished",
+        "evidence_origins": {
+          "T-FEE-MBA|tuition_per_semester_inr": "original_context",
+          "T-FEE-MBA|caution_deposit_inr": "original_context"
+        },
+        "assessment_stage": "supplemental",
+        "execution_status": "ok",
+        "answers_amount": false
+      },
+      {
+        "claim_id": 0,
+        "claim": "The tuition refund is Rs 75000.",
+        "verdict": "not_established",
+        "evidence_id": "T-FEE-MBA|tuition_per_semester_inr",
+        "evidence_ids": [
+          "T-FEE-MBA|tuition_per_semester_inr",
+          "T-FEE-MBA|caution_deposit_inr"
+        ],
+        "note": "the cited table record concerns a different programme, field or period",
+        "question_premises": [],
+        "number_sources": [],
+        "support_scope": "unestablished",
+        "evidence_origins": {
+          "T-FEE-MBA|tuition_per_semester_inr": "original_context",
+          "T-FEE-MBA|caution_deposit_inr": "original_context"
+        },
+        "assessment_stage": "supplemental",
+        "execution_status": "ok",
+        "answers_amount": false
+      },
+      {
+        "claim_id": 1,
+        "claim": "The calculation 150000 * 0.5 gives Rs 75000.",
+        "verdict": "not_established",
+        "evidence_id": "T-FEE-MBA|tuition_per_semester_inr",
+        "evidence_ids": [
+          "T-FEE-MBA|tuition_per_semester_inr",
+          "T-FEE-MBA|caution_deposit_inr"
+        ],
+        "note": "the cited table record concerns a different programme, field or period",
+        "question_premises": [],
+        "number_sources": [],
+        "support_scope": "unestablished",
+        "evidence_origins": {
+          "T-FEE-MBA|tuition_per_semester_inr": "original_context",
+          "T-FEE-MBA|caution_deposit_inr": "original_context"
+        },
+        "assessment_stage": "supplemental",
+        "execution_status": "ok",
+        "answers_amount": false
+      },
+      {
+        "claim_id": 0,
+        "claim": "The tuition refund is Rs 75000.",
+        "verdict": "not_established",
+        "evidence_id": "T-FEE-MBA|tuition_per_semester_inr",
+        "evidence_ids": [
+          "T-FEE-MBA|tuition_per_semester_inr",
+          "T-FEE-MBA|caution_deposit_inr"
+        ],
+        "note": "the cited table record concerns a different programme, field or period",
+        "question_premises": [],
+        "number_sources": [],
+        "support_scope": "unestablished",
+        "evidence_origins": {
+          "T-FEE-MBA|tuition_per_semester_inr": "original_context",
+          "T-FEE-MBA|caution_deposit_inr": "original_context"
+        },
+        "assessment_stage": "supplemental",
+        "execution_status": "ok",
+        "answers_amount": false
+      },
+      {
+        "claim_id": 1,
+        "claim": "The calculation 150000 * 0.5 gives Rs 75000.",
+        "verdict": "not_established",
+        "evidence_id": "T-FEE-MBA|tuition_per_semester_inr",
+        "evidence_ids": [
+          "T-FEE-MBA|tuition_per_semester_inr",
+          "T-FEE-MBA|caution_deposit_inr"
+        ],
+        "note": "the cited table record concerns a different programme, field or period",
+        "question_premises": [],
+        "number_sources": [],
+        "support_scope": "unestablished",
+        "evidence_origins": {
+          "T-FEE-MBA|tuition_per_semester_inr": "original_context",
+          "T-FEE-MBA|caution_deposit_inr": "original_context"
+        },
+        "assessment_stage": "supplemental",
+        "execution_status": "ok",
+        "answers_amount": false
+      }
+    ],
+    "draft_support_status": "unsupported",
     "support_status": "no_material_claims"
   },
   "checks": {
-    "dependent_plan": false,
-    "policy_and_tuition": false,
+    "dependent_plan": true,
+    "policy_and_tuition": true,
     "calculator": false,
     "verified_answer": false,
     "bounded": true

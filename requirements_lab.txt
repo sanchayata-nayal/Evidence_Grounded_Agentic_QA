@@ -1,0 +1,7 @@
+# Additional dependency for the saved Prayogshala ml_env configuration.
+# Benchmark: group12_lab_rerun at source revision 65b3059.
+# Use the lab's Python 3.10.19, existing PyTorch 2.9.0+cu128 and notebook packages.
+# The benchmark used the Hugging Face backend on CPU, with CUDA unavailable.
+# Keep rank-bm25, faiss-cpu and sentence-transformers absent so the built-in
+# BM25, NumPy index and Transformers-based MiniLM paths match the saved run.
+transformers==4.57.1
