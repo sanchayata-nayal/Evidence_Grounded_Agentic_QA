@@ -1,5 +1,6 @@
 # Additional dependency for the saved Prayogshala ml_env configuration.
-# Benchmark: group12_lab_rerun at source revision 65b3059.
+# Saved benchmark run group12_full_20261218_222955 at source revision 7e0d35f.
+# The read-only audit of the saved records uses checker revision c5cfe21.
 # Use the lab's Python 3.10.19, existing PyTorch 2.9.0+cu128 and notebook packages.
 # The benchmark used the Hugging Face backend on CPU, with CUDA unavailable.
 # Keep rank-bm25, faiss-cpu and sentence-transformers absent so the built-in
