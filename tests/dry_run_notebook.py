@@ -24,6 +24,11 @@ def fake(prompt, system="", max_tokens=350):
         return dict(verdicts=[dict(claim_id=i, verdict="supported", evidence_id=(ids[0] if ids else ""),
                                    answers_amount=True) for i in claim_ids])
     ids = first_ids(prompt)
+    if (ns.get("FMT_CALC") and ns["FMT_CALC"] in prompt
+            and {"D03-2.1", "T-FEE-MBA|tuition_per_semester_inr"} <= set(ids)):
+        m1 = ns["BK"].loc[ns["BK"].qid == "M1", "question"].iloc[0]
+        if f"\nQUESTION: {m1}\n" in prompt:
+            return dict(answer="75000", action="answer", calculation="150000 * 0.5", cited_ids=["D03-2.1"])
     if ids:
         txt = re.search(r">([^<]+)</evidence>", prompt).group(1); return dict(answer=txt, cited_ids=ids[:1], action="answer", calculation="")
     return dict(answer="I do not know.", action="abstain", confidence=0.1)
@@ -42,6 +47,9 @@ for i, c in enumerate(nb.cells):
 (workspace / "tests").mkdir()
 checker = workspace / "tests" / "recompute_metrics.py"
 shutil.copy2(os.path.join(HERE, "recompute_metrics.py"), checker)
+if not service_outage:
+    refund_verdicts = ns["AG"]["M1"]["final_verdicts"]
+    assert {v["assessment_stage"] for v in refund_verdicts} == {"structured_refund"}
 subprocess.run([sys.executable, str(checker), run_id], check=True)
 if service_outage:
     direct = ns["P"][ns["P"].system == "Direct LLM"]

@@ -22,7 +22,7 @@ def check_provenance(row):
     first_assessed = [claim for claim in original if claim.get("support_scope") != "question"]
     first_supported = [claim for claim in first_assessed if claim.get("verdict") == "supported"]
     counts = {stage: sum(claim.get("assessment_stage") == stage for claim in supported)
-              for stage in ("original", "supplemental", "reference")}
+              for stage in ("original", "supplemental", "reference", "structured_refund")}
     need((row.supported, row.assessed) == (len(supported), len(material)), f"{label}: final counts disagree with claims")
     need(sum(counts.values()) == len(supported), f"{label}: supported claim has no recognised assessment stage")
     need(row.supplemental_assessment_supported == counts["supplemental"], f"{label}: second-pass count disagrees with claims")
@@ -37,8 +37,15 @@ def check_provenance(row):
         need(set(origins) == set(claim.get("evidence_ids", [])) and bool(kinds)
              and kinds <= {"original_context", "supplemental", "calculation"}
              and scope == claim.get("support_scope"), f"{claim_label}: citation origins disagree with its support scope")
-        need(claim.get("assessment_stage") != "original" or kinds == {"original_context"},
+        stage = claim.get("assessment_stage")
+        need(stage != "original" or kinds == {"original_context"},
              f"{claim_label}: original assessment uses a later source")
+        if stage == "structured_refund":
+            tuition_ids = [cid for cid, origin in origins.items() if origin == "original_context"
+                           and cid.startswith("T-FEE-") and cid.endswith("|tuition_per_semester_inr")]
+            need(len(origins) == 3 and len(tuition_ids) == 1
+                 and origins.get("D03-2.1") == "original_context" and origins.get("CALC-1") == "calculation",
+                 f"{claim_label}: structured refund requires the original withdrawal rule, tuition field and calculator")
     if pd.isna(row.original_context_assessed):
         need(pd.isna(row.original_context_supported) and not original and counts["original"] == 0,
              f"{label}: unavailable original context has assessment details")
