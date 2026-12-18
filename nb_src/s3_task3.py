@@ -35,6 +35,8 @@ SYNTHESISE keep accepted source records first, fill remaining space by rank, and
 
 **Refund calculations.** For a tuition withdrawal amount, the tool reads the refund bands in D03 §2.1 and selects a band from the time stated relative to the semester start. It validates the formula using the tuition field for the named programme. The tool records the selected rate and source IDs. It rejects a calculation when the period or programme is unresolved.
 
+For a tuition refund reply, Task 4 can recompute the displayed amount from the two accepted records. In the separate Prayogshala M1 run, the agent used the 50% withdrawal rule and the ₹150,000 MBA tuition to verify a ₹75,000 refund in two cycles. The README links that trace. The full benchmark reports its own results below.
+
 **Tool contract.** Each tool takes a text query and returns evidence records `{chunk_id, doc_id, text, score}`. The table tool also returns a `status` (`ok`, `not_found`, `ambiguous_programme`, `no_programme_named`, `field_not_specified`) and uses the real row IDs of the table chunks (for example `T-FEE-MBA`), so the verifier can resolve every citation. **Routing.** The controller adds `table` for amount, credit or duration lookups. Use `sparse` for exact terms and numbers and `dense` for paraphrases.''')
 
 lib(r'''COLMAP = [("fee", "tuition_per_semester_inr", r"tuition"), ("fee", "hostel_fee_per_semester_inr", r"hostel"), ("fee", "mess_per_month_inr", r"\bmess"), ("fee", "caution_deposit_inr", r"caution|deposit"),

@@ -16,6 +16,8 @@ md(r'''# Task 4: Claim-level verification, self-correction and attack resistance
 
 **Requested fact.** A monetary question requires a visible amount for the fee, field or total the user asked for. The guard checks table fields and uses the judge's relevance verdict for other policy fees. The late-payment total uses the requested programme's fee row and the charge per billable week in D03 §1.1. A tuition refund uses the programme's tuition and the withdrawal band in D03 §2.1. The guard checks separate statements about the amount due or the refund rate against the same evidence. An inconsistent or missing result triggers correction.
 
+For a reply containing only a tuition refund, the verifier recomputes the amount using the applicable policy and exact tuition field accepted by the two hops. It checks the amount shown in the reply and records both sources. Replies with additional claims go through the general claim checker.
+
 **Answer coverage.** Claim support establishes that individual statements follow from the evidence. The controller also checks for omitted parts of the request. For a fee conflict, it requires the amounts from both policies and the unresolved disagreement. An instalment comparison must explain the general due and cancellation dates, the approved second payment and whether the policy links the two rules. For other recognised compound requests, the completeness check links each part to the supported claims that answer it.
 
 **Correction policy (at most two).** The first revision searches for unsupported claims and missing parts. It reserves prompt space for the top new result from each search before filling the remaining slots. The second revision uses a stricter prompt. The calculator stays available in both. If neither revision resolves the request, the agent abstains. Logs keep each draft and revision, the missing parts, retrieved and included evidence IDs and the selected outcome. Only the emitted reply contributes to final support.
@@ -255,7 +257,71 @@ def correction_context(evidence, queries, retained_ids):
         search["included_ids"] = [cid for cid in search["retrieved_ids"] if cid in used]
     return selected, searches
 
-def verify_and_correct(q, draft, evidence, prior=(), allow_table=True):
+def verify_structured_refund(q, draft, evidence, trace):
+    """Recheck a simple calculated refund using the two accepted hop records."""
+    fields = requested_fee_fields(q)
+    if (fields != ["tuition"] or not requests_tuition_refund_amount(q, fields)
+            or requested_parts(q) or draft["action"] != "answer"
+            or draft.get("execution_status", "ok") != "ok"):
+        return None
+    hops = trace.get("hops", []) if trace else []
+    if len(hops) != 2 or trace.get("stop_reason") != "plan_complete":
+        return None
+    rule_hop, fee_hop = hops
+    table_lookup = next((cycle for cycle in trace["cycles"] if cycle["hop"] == fee_hop["hop"]
+                         and cycle["found"] and cycle["finding_origin"] == "structured_table"), None)
+    if (rule_hop["requirement"] != "withdrawal_rate" or not rule_hop["found"]
+            or fee_hop["requirement"] != "table" or not fee_hop["found"]
+            or not table_lookup or table_lookup["depends_on"] != rule_hop["hop"]
+            or not rule_hop["finding"] or rule_hop["finding"] not in table_lookup["retrieval_query"]):
+        return None
+
+    draft_calc = draft.get("calc") or {}
+    refund = draft_calc.get("withdrawal_refund") or {}
+    if draft_calc.get("status") != "ok" or not refund:
+        return None
+    policy_id = refund["policy_source"]
+    tuition_id = f"{refund['fee_source']}|tuition_per_semester_inr"
+    if rule_hop["evidence_ids"] != [policy_id] or fee_hop["evidence_ids"] != [tuition_id]:
+        return None
+    by_id = {ekey(record).rstrip("|"): record for record in evidence if record.get("status", "ok") == "ok"}
+    if policy_id not in by_id or tuition_id not in by_id:
+        return None
+    policy, tuition = by_id[policy_id], by_id[tuition_id]
+    if tuition.get("field") != "tuition_per_semester_inr":
+        return None
+
+    answer = draft["answer"]
+    shown = shown_calculation(answer, draft_calc)
+    prose = (answer.replace(shown, "", 1) if shown else answer).strip()
+    amount = re.fullmatch(rf"The tuition refund is (?:Rs\.?|INR|₹)\s*({AMOUNT})\.?", prose, re.I)
+    if not amount or float(amount[1].replace(",", "")) != draft_calc["value"]:
+        return None
+    checked = call_tool("calculator", run_calculation, draft_calc["expression"], q, [policy, tuition])
+    if checked != draft_calc or tuition.get("value") != checked["withdrawal_refund"]["fee_amounts"]["tuition"]:
+        return None
+
+    input_ids = list(by_id)
+    evidence_ids = [policy_id, tuition_id, "CALC-1"]
+    evidence_origins = {policy_id: "original_context", tuition_id: "original_context", "CALC-1": "calculation"}
+    claims = [prose]
+    if shown:
+        claims.append(f"The calculation {checked['expression']} gives Rs {checked['value']}.")
+    verdicts = [
+        dict(claim_id=i, claim=claim, verdict="supported", evidence_id=policy_id, evidence_ids=evidence_ids,
+             note="Recomputed from the retrieved withdrawal band and the exact programme tuition field.",
+             question_premises=[], number_sources=[dict(value=checked["value"], unit="rupees", source="CALC-1")],
+             support_scope="calculation", evidence_origins=evidence_origins, assessment_stage="structured_refund",
+             execution_status="ok", answers_amount=(i == 0))
+        for i, claim in enumerate(claims)
+    ]
+    return dict(status="verified", execution_status="ok", extraction="ok", claims_source="structured_refund",
+                verdicts=verdicts, evidence_ids=evidence_ids, generation_evidence_ids=input_ids,
+                supplemental_evidence_ids=[], original_context=dict(status="unavailable", supported=None,
+                assessed=None, evidence_ids=input_ids, verdicts=[]),
+                note="Independently checked the amount, rate, programme and dependent lookup.")
+
+def verify_and_correct(q, draft, evidence, prior=(), allow_table=True, *, trace=None):
     """Check claim support and answer coverage, with at most two revisions."""
     log, cur = [], dict(draft)
     generation_evidence = [dict(c, text=sanitise(c["text"])[0]) for c in evidence]
@@ -264,7 +330,9 @@ def verify_and_correct(q, draft, evidence, prior=(), allow_table=True):
     policy_amount = requests_late_payment_total(q, fields) or requests_tuition_refund_amount(q, fields)
     for attempt in range(3):
         STAGE["name"] = "verify"
-        v = verify(q, cur, generation_evidence)
+        v = verify_structured_refund(q, cur, generation_evidence, trace)
+        if v is None:
+            v = verify(q, cur, generation_evidence)
         rf_ok, rf_note = True, ""
         if cur["action"] == "answer" and (v["status"] == "verified" or policy_amount):
             rf_ok, rf_note = requested_fact_ok(q, cur["answer"], cur.get("calc"), v["verdicts"], allow_table)
@@ -370,7 +438,9 @@ def agentic(q, planner=True, verifier=True, tools=("sparse", "dense", "table")):
             prior = [h["finding"] for h in r["trace"].get("hops", [])] if len(r["trace"].get("hops", [])) > 1 else ()
             generated_ids = set(r["trace"].get("generator_evidence", []))
             generated_evidence = [source for source in r["evidence"] if ekey(source).rstrip("|") in generated_ids]
-            final, log, status = verify_and_correct(q, draft, generated_evidence, prior, allow_table="table" in tools)
+            final, log, status = verify_and_correct(
+                q, draft, generated_evidence, prior, allow_table="table" in tools, trace=r["trace"],
+            )
             out.update(log=log, status=status)
         final_cost = response_cost()
         n_corr = len([l for l in out["log"] if isinstance(l["attempt"], int) and l["attempt"] > 0]); assert n_corr <= 2

@@ -7,9 +7,10 @@ Group 12 compares a direct LLM, hybrid retrieval-augmented generation (RAG), and
 | Purpose | Source revision | Saved run | Evidence |
 |---|---|---|---|
 | Official benchmark and all reported comparison scores | `65b3059` | `group12_lab_rerun` | Executed notebook and `outputs/run_group12_lab_rerun/` in the saved run archive |
-| Separate M1 follow-up on one refund question | `b25cdb2` | `group12_m1_demo_20261217_041318` | `evidence/agent_execution/task3_m1_demo_trace.json` in the submission evidence |
+| M1 follow-up, final answer abstained | `b25cdb2` | `group12_m1_demo_20261217_041318` | `evidence/agent_execution/task3_m1_demo_trace.json` in the submission evidence |
+| M1 follow-up, final answer verified | Exact-field verification | `group12_m1_exact_field_20261218_220640` | [Live trace with source hashes](group12_m1_exact_field_20261218_220640_trace.json) |
 
-The benchmark used the frozen v4 question set, hash `b8ff2d74f4f4e778`. The later M1 run completed both evidence lookups and calculated ₹75,000 in its drafts. Final verification still failed and the agent abstained. The benchmark scores come entirely from `group12_lab_rerun`.
+The benchmark used the frozen v4 question set, hash `b8ff2d74f4f4e778`. In the successful M1 follow-up, the second hop used the first hop's finding and read the exact MBA tuition field. The verifier checked ₹150,000 × 50% and accepted ₹75,000 in two cycles with zero corrections. The reported benchmark scores come from `group12_lab_rerun`. The M1 follow-up is a separate trace.
 
 ## Recorded lab environment
 
@@ -24,9 +25,9 @@ The benchmark used the frozen v4 question set, hash `b8ff2d74f4f4e778`. The late
 
 The lab run used the built-in BM25 implementation and NumPy index. It loaded MiniLM through Transformers. Keep `rank-bm25`, `faiss-cpu` and `sentence-transformers` absent to select those same code paths. The model and encoder revisions are recorded in `outputs/run_group12_lab_rerun/run_manifest.json`.
 
-## Virtual Lab setup for a future reproduction
+## Virtual Lab setup
 
-Use a separate checkout or source snapshot at `65b3059` for the benchmark. The current checkout contains the later M1 changes. Keep a copy of this handover's `requirements_lab.txt` alongside the earlier source snapshot. The data and Python sources should be in the same project directory.
+Use a fresh checkout on Prayogshala for a new full run. The exact-field refund check runs through the standard agent entry point. To reproduce the archived benchmark, use revision `65b3059` in its own checkout with a copy of `requirements_lab.txt`.
 
 Activate the existing `ml_env` in Prayogshala. PyTorch and the common notebook packages come from that environment. Use the lab requirements for the recorded Transformers version. The separate `requirements.txt` contains the broader development dependencies.
 
@@ -44,17 +45,20 @@ export JUPYTER_PATH="$HOME/workspace/group12-jupyter/share/jupyter${JUPYTER_PATH
 
 Use the cached model and encoder snapshots at the revisions above. If the lab downloads weights by model name, check the recorded revisions before comparing a new run with the benchmark. The lab image supplies the other imports, including NumPy, pandas, Matplotlib, requests, IPython, ipykernel, nbformat and nbclient. The requirements file pins the recorded Transformers version and relies on the lab image for these remaining packages.
 
-To reproduce the whole benchmark from `65b3059`, run this only in the separate lab checkout. A fresh run ID preserves the archived outputs folder.
+Run all tasks from the project directory in the new checkout. A fresh run ID gives the execution its own output folder.
 
 ```bash
 export NLP_BACKEND=hf
 export NLP_MODEL=Qwen/Qwen2.5-1.5B-Instruct
-export NLP_RUN_ID="group12_benchmark_reproduction_$(date +%Y%m%d_%H%M%S)"
+export NLP_RUN_ID="group12_full_$(date +%Y%m%d_%H%M%S)"
 unset NLP_REPLAY_CACHE
-python run_nb.py
+python -u run_nb.py
+python tests/recompute_metrics.py "$NLP_RUN_ID"
 ```
 
-To reproduce only the separate follow-up from `b25cdb2`, use the same lab setup and model. Choose a fresh run ID and run `python run_m1_demo.py`. It writes `task3_m1_demo_trace.json` in that run's output directory. An unsuccessful verification can produce a complete trace and a nonzero exit status, as in the saved M1 follow-up.
+Save the resulting `NLP_Assignment1_PS1.ipynb` and the complete `outputs/run_<RUN_ID>/` directory together. The new run produces its own automatic comparison and review worksheet for the generated replies.
+
+For a one-question M1 run in the same environment, choose a different fresh run ID and run `python -u run_m1_demo.py`. It writes `task3_m1_demo_trace.json` with source and dataset hashes and exits successfully when all five checks pass.
 
 ## Inspect results from the saved run
 

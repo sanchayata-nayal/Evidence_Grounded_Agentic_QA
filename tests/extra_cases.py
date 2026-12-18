@@ -1142,8 +1142,9 @@ for day, finding, policy_present, expected in (
               and trace["unresolved_hop"] == 1 and trace["iterations"] == 3 and not synthesis
               and draft["calc"] is None)
         continue
-    STUB["handler"] = judge_links("CALC-1")
-    final, attempts, status = ns["verify_and_correct"](query, draft, draft["evidence"])
+    STUB["handler"] = judge_links("T-FEE-MBA|caution_deposit_inr")
+    calls_before_verification = STUB["calls"]
+    final, attempts, status = ns["verify_and_correct"](query, draft, draft["evidence"], trace=trace)
     first, second = trace["cycles"][0], trace["cycles"][-1]
     accepted_lookup = (second["finding_origin"] == "structured_table" and not table_reader_calls
                        and not second["evidence_sent_to_reader"])
@@ -1156,7 +1157,9 @@ for day, finding, policy_present, expected in (
           and accepted_lookup
           and draft["calc"]["value"] == expected and draft["calc"]["status"] == "ok"
           and status == "verified" and final["action"] == "answer"
-          and set(final["cited"]) == ({"D03-2.1", tuition_key} if expected else {"D03-2.1"})
+          and attempts[0]["claims_source"] == "structured_refund"
+          and STUB["calls"] == calls_before_verification
+          and set(final["cited"]) == {"D03-2.1", tuition_key}
           and ns["stated_final_amounts"](final["answer"], "refund") == {expected})
 
 for answer, expression in (("Rs 76000", "150000 * 0.5"), ("75000", "150000 * 0.9")):
@@ -1167,12 +1170,16 @@ for answer, expression in (("Rs 76000", "150000 * 0.5"), ("75000", "150000 * 0.9
             return {}
         return dict(action="answer", answer=answer, calculation=expression, cited_ids=[])
 
+    draft, _ = controller_probe(
+        Q_M1, [Q_M1], lambda query: ("D03-2.1",),
+        answer=answer, expression=expression,
+    )
     STUB["handler"] = mismatched_refund_model
-    draft = ns["generate"](Q_M1, [D31, mba_tuition], calc=True)
-    final, attempts, status = ns["verify_and_correct"](Q_M1, draft, [D31, mba_tuition])
+    final, attempts, status = ns["verify_and_correct"](Q_M1, draft, draft["evidence"], trace=draft["trace"])
     check("R181", "M1 refund label", (answer, expression), "no label, verifier abstains",
           (draft["answer"], final["action"], status),
           draft["answer"] == answer and attempts[0]["status"] == "requested_fact_missing"
+          and attempts[0]["claims_source"] != "structured_refund"
           and final["action"] == "abstain")
 
 saved_table_tool = ns["TOOLS"]["table"]

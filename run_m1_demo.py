@@ -56,12 +56,18 @@ checks = {
     and scope["stated_final_amounts"](result["answer"], "refund") == {75000},
     "bounded": trace["iterations"] <= 3 and result["n_corrections"] <= 2,
 }
+selected = next((entry for entry in result["log"] if entry.get("selected")), {})
+verification_method = selected.get("claims_source", "none")
+print("Refund verification:", verification_method)
 output = run_dir / "task3_m1_demo_trace.json"
 with output.open("x", encoding="utf-8") as file:
     json.dump(
-        {"run": scope["MANIFEST"], "source_sha256": {
+        {"run": scope["MANIFEST"], "verification_method": verification_method, "source_sha256": {
             source.name: hashlib.sha256(source.read_bytes()).hexdigest()
             for source in sorted((root / "nb_src").glob("s[0-5]_*.py"))
+        }, "dataset_sha256": {
+            source.relative_to(root).as_posix(): hashlib.sha256(source.read_bytes()).hexdigest()
+            for source in sorted((root / "data").rglob("*")) if source.is_file()
         }, "question": question, "result": result, "checks": checks},
         file, indent=2, ensure_ascii=False, default=str,
     )
