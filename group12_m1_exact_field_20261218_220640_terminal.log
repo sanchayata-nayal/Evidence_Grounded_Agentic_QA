@@ -1,0 +1,26 @@
+2026-12-18 22:07:44.404353: I tensorflow/core/util/port.cc:153] oneDNN custom operations are on. You may see slightly different numerical results due to floating-point round-off errors from different computation orders. To turn them off, set the environment variable `TF_ENABLE_ONEDNN_OPTS=0`.
+2026-12-18 22:07:54.945502: I tensorflow/core/platform/cpu_feature_guard.cc:210] This TensorFlow binary is optimized to use available CPU instructions in performance-critical operations.
+To enable the following instructions: AVX2 AVX512F AVX512_VNNI AVX512_BF16 AVX512_FP16 AVX_VNNI AMX_TILE AMX_INT8 AMX_BF16 AMX_FP16 FMA, in other operations, rebuild TensorFlow with the appropriate compiler flags.
+2026-12-18 22:08:01.788111: I tensorflow/core/util/port.cc:153] oneDNN custom operations are on. You may see slightly different numerical results due to floating-point round-off errors from different computation orders. To turn them off, set the environment variable `TF_ENABLE_ONEDNN_OPTS=0`.
+====================================================================================================
+QUERY : An MBA student withdraws from the programme 10 days after the semester started. How much tuition fee will be refunded?
+CLASS : multihop (from planner + dependency template) | required hops: ['Which rule or rate applies to this situation? An MBA student withdraws', 'Which programme values are needed from the table? An MBA student withd'] | tools: ['dense', 'table']
+  cycle 1 (hop 1, required=True, depends on hop None, attempt 1): 'Which rule or rate applies to this situation? An MBA student withdraws from the programme '
+    retrieval query: 'Which rule or rate applies to this situation? An MBA student withdraws from the programme 10 days after the semester started. How much tuition fee wil'
+    tool sparse status=['ok'] -> ['D03-2.1', 'D03-1.1', 'T-FEE-MBA', 'T-CRED-MBA']
+    tool dense  status=['ok'] -> ['D03-2.1', 'T-FEE-MBA', 'D03-4.1', 'D03-1.1']
+    evidence sent to reader: ['D03-2.1', 'D03-1.1', 'T-FEE-MBA', 'D03-4.1', 'T-CRED-MBA']
+    reader: found=True sub_answer='The student withdraws within the first 14 days of the semester, so they will receive 50% of the tuition fee refunded.'
+    accepted finding: On withdrawal within the first 14 days of the semester, 50% of the tuition fee is refunded. | evidence: ['D03-2.1']
+  cycle 2 (hop 2, required=True, depends on hop 1, attempt 1): 'Which programme values are needed from the table? An MBA student withdraws from the progra'
+    retrieval query: 'Which programme values are needed from the table? An MBA student withdraws from the programme 10 days after the semester started. How much tuition fee'
+    tool table  status=['ok'] -> ['T-FEE-MBA|tuition_per_semester_inr']
+    accepted the exact tuition field directly from the structured table result
+    accepted finding: T-FEE row MBA: tuition_per_semester_inr = 150000 | evidence: ['T-FEE-MBA|tuition_per_semester_inr']
+    lookup targets: ['T-FEE-MBA|tuition_per_semester_inr'] | accepted source fields: ['T-FEE-MBA|tuition_per_semester_inr']
+ITERATIONS: 2 | STOP: plan_complete | evidence sent to generator: ['D03-2.1', 'T-FEE-MBA|tuition_per_semester_inr', 'D03-1.1', 'T-FEE-MBA', 'D03-4.1', 'T-CRED-MBA'] | sanitiser removed: []
+ANSWER: answer | The tuition refund is Rs 75000. [Calculated: 150000 * 0.5 = 75000] | calc: ('ok', 75000)
+Verification 0 verified Independently checked the amount, rate, programme and dependent lookup.
+Refund verification: exact-field experiment enabled
+Checks: {'dependent_plan': True, 'policy_and_tuition': True, 'calculator': True, 'verified_answer': True, 'bounded': True}
+Saved trace: /home/s2025aa05965/workspace/group12-m1-experiment.sfSWGT/outputs/run_group12_m1_exact_field_20261218_220640/task3_m1_demo_trace.json
